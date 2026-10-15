@@ -520,13 +520,14 @@ export function FirstRun({ server, projects, resumeProject, onRegister, onOpenAd
                     );
                   })}
 
-                  <TickRow ticked={!!ticks.prompt} onToggle={() => toggleTick("prompt")}>
-                    <span className="text-[13px] text-(--text)">Send this message to {agentLabel}:</span>
+                  <li className="flex flex-col gap-1.5 border-t border-(--line-soft) px-3 py-2.5">
+                    <span className="text-[13px] text-(--text)">Then use {agentLabel} as usual. Nexus notices its first call by itself.</span>
+                    <span className="text-[12px] text-(--muted)">Want a quick test? Send this message:</span>
                     <span className="flex items-center gap-3 rounded-[10px] bg-(--raised) px-3 py-2">
                       <span className="nx-mono min-w-0 flex-1 text-[13px] text-(--text)">{FIRST_PROMPT}</span>
                       <Button size="sm" variant="outline" onPress={() => copyText("prompt", FIRST_PROMPT)}>{copied === "prompt" ? "Copied" : "Copy"}</Button>
                     </span>
-                  </TickRow>
+                  </li>
 
                   <LiveRow state={liveCall ? "ok" : "pending"}>
                     <span className="text-[13px] text-(--text)">{liveCall ? `${callerName} reached Nexus` : `Waiting for ${agentLabel}'s first call`}</span>

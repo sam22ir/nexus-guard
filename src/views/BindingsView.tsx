@@ -239,7 +239,7 @@ function BindingDetail({ project, connection, accounts, shared, entries, keySave
               {matching.map((a) => <option key={a.id} value={a.id}>{a.label} · {a.id}</option>)}
             </select>
             {matching.length === 0 && (
-              <span className="flex flex-wrap items-center gap-2 text-[11.5px] leading-[1.5]">No {connection.provider} account linked yet.{onOpenServices && <button type="button" onClick={onOpenServices} className="underline underline-offset-2 hover:text-(--text)">Open Accounts</button>}</span>
+              <span className="flex flex-wrap items-center gap-2 text-[11.5px] leading-[1.5]">No {connection.provider} account linked yet.{onOpenServices && <button type="button" onClick={onOpenServices} className="underline underline-offset-2 hover:text-(--text)">Open Services</button>}</span>
             )}
           </label>
           <div className="nx-field">
