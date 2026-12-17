@@ -74,7 +74,9 @@ nexus-rs/
 
 `services.json` lives inside `nexus-core` (not at the workspace root) so the crate has no path dependency on the repository layout. Other crates read the catalog through `nexus_core::catalog`.
 
-Process model (decide before M2): one binary with two modes. `nexus serve` runs the MCP server and is registered as a login service, so agents keep working when the control panel is closed. The iced control panel is the second mode. The two share state only through the config files, the keychain and the audit file (the server already reads the account mode on every call, so no IPC is needed). Using one binary keeps the macOS keychain access list working for both modes and avoids a tray icon, which on Linux pulls in GTK. The alternative, embedding the server in the app, is simpler but means closing the window stops every agent, which fails the "smooth" goal.
+Process model (decided 2026-12-18): the Nexus server runs as a login service, not embedded in the app. One binary with two modes: `nexus serve` runs the MCP server and is registered as a login service, so agents keep working when the control panel is closed. The iced control panel is the second mode of the same binary. The two share state only through the config files, the keychain and the audit file (the server already reads the account mode on every call, so no IPC is needed). Using one binary keeps the macOS keychain access list working for both modes and avoids a tray icon, which on Linux pulls in GTK. Embedding the server in the app was rejected: it is simpler, but closing the window would stop every agent, which fails the "smooth" goal.
+
+**M2 prerequisites.** The account-scope Supabase allowlist needs read tools that let an agent find a `project_id` once the `project_ref` pin is dropped: `list_projects` and `get_project`, and probably `list_organizations`. None of the 10 tools in `SUPABASE_READ_TOOLS` does this, so today `list_projects` blocks. Before adding them, M2 must check their names, annotations and argument names (`project_id` against `projectId`) against the real Supabase MCP tool schemas, and update `SUPABASE_READ_TOOLS` and its test in `nexus-core`.
 
 Evaluate the official Rust MCP SDK (`rmcp`) first. It must support Streamable HTTP as a server, tool annotations, and a client with a Bearer header. If not, hand-roll the small JSON-RPC surface (three tools).
 
@@ -164,7 +166,7 @@ Not yet checked: typing in the search boxes, the filter buttons, save and remove
 3. Reinstate "limit to one resource" in v1.1 as a per-account scope. 9 existing tests cover the idea.
 4. Is the bearer token plus a random port enough for local access, or should the server use a Unix socket where the agent supports it?
 5. Windows and macOS keychain behaviour with a single signed binary needs a real test before M5.
-6. Daemon (`nexus serve` as a login service) or server embedded in the app. The plan recommends the daemon.
+6. ~~Daemon (`nexus serve` as a login service) or server embedded in the app.~~ Resolved 2026-12-18: the server runs as a login service (`nexus serve`); the control panel is the second mode of the same binary (see Workspace layout).
 
 ## Risks
 
