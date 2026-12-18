@@ -1,0 +1,167 @@
+//! The iced application: owns the [`Model`], runs [`Effect`]s as tasks and turns window
+//! events into messages.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::keyboard::{self, key};
+use iced::widget::operation;
+use iced::{Element, Size, Subscription, Task, Theme, event, system, window};
+
+use crate::backend::{Backend, run_effect};
+use crate::cli::PanelOptions;
+use crate::model::{Dialog, Effect, Model, Msg, Screen, update as model_update};
+use crate::prefs::ThemePref;
+use crate::ui::{style, view};
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Model(Msg),
+    /// The result of an effect.
+    Done(Option<Msg>),
+    FocusNext,
+    FocusPrev,
+    SystemTheme(iced::theme::Mode),
+    #[cfg(feature = "demo")]
+    Tour(crate::ui::tour::TourMsg),
+}
+
+pub struct App {
+    pub(crate) model: Model,
+    backend: Arc<dyn Backend>,
+    system_dark: bool,
+    /// Extra drawing scale on top of the display's own (1.0 unless `--scale` is given).
+    scale: f32,
+    #[cfg(feature = "demo")]
+    pub(crate) tour: Option<crate::ui::tour::Tour>,
+}
+
+impl App {
+    fn new(backend: Arc<dyn Backend>, options: &PanelOptions) -> (App, Task<Message>) {
+        let model = Model::new(
+            backend.config_dir().display().to_string(),
+            backend.services(),
+            backend.load_prefs(),
+        );
+        let mut app = App {
+            model,
+            backend,
+            system_dark: false,
+            scale: options.scale_percent.map_or(1.0, |p| p as f32 / 100.0),
+            #[cfg(feature = "demo")]
+            tour: options.tour.clone().map(crate::ui::tour::Tour::new),
+        };
+        let mut tasks = vec![system::theme().map(Message::SystemTheme)];
+        tasks.push(app.run_effects(Model::startup_effects()));
+        #[cfg(feature = "demo")]
+        if app.tour.is_some() {
+            tasks.push(crate::ui::tour::start());
+        }
+        (app, Task::batch(tasks))
+    }
+
+    pub(crate) fn run_effects(&mut self, effects: Vec<Effect>) -> Task<Message> {
+        Task::batch(effects.into_iter().map(|effect| match effect {
+            Effect::Copy(text) => iced::clipboard::write(text.expose().to_string()),
+            other => {
+                let backend = self.backend.clone();
+                Task::perform(run_effect(backend, other), Message::Done)
+            }
+        }))
+    }
+
+    /// Apply a model message and run what it asks for.
+    pub(crate) fn apply(&mut self, msg: Msg) -> Task<Message> {
+        let was_open = self.model.dialog.is_some();
+        let now = self.backend.now_secs();
+        let effects = model_update(&mut self.model, msg, now);
+        let mut tasks = vec![self.run_effects(effects)];
+        // A fresh "name this account" form gets the keyboard.
+        if !was_open && matches!(&self.model.dialog, Some(Dialog::Add(add)) if !add.existing) {
+            tasks.push(operation::focus(view::ADD_LABEL_ID));
+        }
+        Task::batch(tasks)
+    }
+
+    fn dark(&self) -> bool {
+        match self.model.prefs.theme {
+            ThemePref::Light => false,
+            ThemePref::Dark => true,
+            ThemePref::System => self.system_dark,
+        }
+    }
+}
+
+fn update(app: &mut App, message: Message) -> Task<Message> {
+    match message {
+        Message::Model(msg) => app.apply(msg),
+        Message::Done(Some(msg)) => app.apply(msg),
+        Message::Done(None) => Task::none(),
+        Message::FocusNext => operation::focus_next(),
+        Message::FocusPrev => operation::focus_previous(),
+        Message::SystemTheme(mode) => {
+            app.system_dark = mode == iced::theme::Mode::Dark;
+            Task::none()
+        }
+        #[cfg(feature = "demo")]
+        Message::Tour(msg) => crate::ui::tour::update(app, msg),
+    }
+}
+
+fn view(app: &App) -> Element<'_, Message> {
+    view::app(&app.model, app.backend.now_secs()).map(Message::Model)
+}
+
+fn theme(app: &App) -> Option<Theme> {
+    Some(style::theme_for(app.dark()))
+}
+
+fn subscription(app: &App) -> Subscription<Message> {
+    let mut subs = vec![
+        event::listen_with(on_event),
+        system::theme_changes().map(Message::SystemTheme),
+    ];
+    if app.model.is_waiting() {
+        subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Model(Msg::Tick)));
+    }
+    if matches!(app.model.screen, Screen::Agents | Screen::FirstRun) {
+        subs.push(
+            iced::time::every(Duration::from_secs(4)).map(|_| Message::Model(Msg::PollServer)),
+        );
+    }
+    Subscription::batch(subs)
+}
+
+fn on_event(event: event::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        event::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(key::Named::Tab),
+            modifiers,
+            ..
+        }) => Some(if modifiers.shift() {
+            Message::FocusPrev
+        } else {
+            Message::FocusNext
+        }),
+        event::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(key::Named::Escape),
+            ..
+        }) => Some(Message::Model(Msg::Escape)),
+        _ => None,
+    }
+}
+
+pub fn run(backend: Arc<dyn Backend>, options: PanelOptions) -> iced::Result {
+    iced::application(move || App::new(backend.clone(), &options), update, view)
+        .title("Nexus")
+        .theme(theme)
+        .scale_factor(|app: &App| app.scale)
+        .subscription(subscription)
+        .window(window::Settings {
+            size: Size::new(1100.0, 720.0),
+            min_size: Some(Size::new(860.0, 560.0)),
+            ..Default::default()
+        })
+        .centered()
+        .run()
+}

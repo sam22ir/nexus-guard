@@ -1,0 +1,464 @@
+//! The real widgets, drawn and driven by `iced_test`'s headless simulator: clicks and
+//! keystrokes go through iced's own event handling and come out as messages.
+
+use iced::keyboard::key::Named;
+use iced::{Point, Theme, mouse};
+use iced_test::{Simulator, selector, simulator};
+use nexus_core::accounts::Account;
+use nexus_core::audit::AuditEntry;
+use nexus_core::policy::{Mode, Verdict};
+
+use crate::agents::{AgentId, DetectedAgent};
+use crate::hidden::Hidden;
+use crate::model::*;
+use crate::prefs::Prefs;
+use crate::server::ServerStatus;
+use crate::ui::style;
+use crate::ui::view::{self, ADD_LABEL_ID};
+
+const NOW: u64 = 1_800_000_000;
+
+fn service(id: &str, name: &str, how: SignInHow) -> ServiceInfo {
+    ServiceInfo {
+        id: id.to_string(),
+        name: name.to_string(),
+        how,
+        host: Some(format!("{id}.example.com")),
+        unavailable: None,
+    }
+}
+
+fn model() -> Model {
+    let mut m = Model::new(
+        "/home/test/.config/nexus-guard".to_string(),
+        vec![
+            service("supabase", "Supabase", SignInHow::Browser),
+            service("github", "GitHub", SignInHow::DeviceCode),
+            service("vercel", "Vercel", SignInHow::Browser),
+        ],
+        Prefs {
+            first_run_done: true,
+            ..Prefs::default()
+        },
+    );
+    update(
+        &mut m,
+        Msg::AccountsLoaded(Ok(vec![Account {
+            id: "acc_1".to_string(),
+            service: "supabase".to_string(),
+            label: "Work".to_string(),
+            mode: Mode::ReadOnly,
+        }])),
+        NOW,
+    );
+    m
+}
+
+fn drawn(m: &Model) -> Simulator<'_, Msg> {
+    simulator(view::app(m, NOW))
+}
+
+fn messages(sim: Simulator<'_, Msg>) -> Vec<Msg> {
+    sim.into_messages().collect()
+}
+
+/// Type `text` into the box with this id, one key at a time, applying each resulting message
+/// to the model and redrawing, as the running app does.
+fn type_into(m: &mut Model, id: &'static str, text: &str) {
+    for ch in text.chars() {
+        let mut sim = drawn(m);
+        sim.click(selector::id(id)).expect("the input is on screen");
+        sim.typewrite(&ch.to_string());
+        let produced = messages(sim);
+        assert!(!produced.is_empty(), "typing {ch:?} produced no message");
+        for msg in produced {
+            update(m, msg, NOW);
+        }
+    }
+}
+
+#[test]
+fn typing_in_the_search_box_filters_the_list() {
+    let mut m = model();
+    type_into(&mut m, "service-search", "git");
+    assert_eq!(m.service_search, "git");
+    let names: Vec<_> = crate::viewmodel::visible_services(&m)
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert_eq!(names, ["GitHub"]);
+    // And the drawn list matches: Supabase's row is gone, GitHub's is there.
+    let mut sim = drawn(&m);
+    assert!(sim.find("GitHub").is_ok());
+    assert!(sim.find("Vercel").is_err());
+}
+
+#[test]
+fn clicking_a_service_selects_it() {
+    let m = model();
+    let mut sim = drawn(&m);
+    sim.click("GitHub").unwrap();
+    let produced = messages(sim);
+    assert!(matches!(produced.as_slice(), [Msg::SelectService(id)] if id == "github"));
+}
+
+#[test]
+fn the_account_buttons_send_their_messages() {
+    let m = model();
+    for (label, check) in [
+        ("Add account", 0),
+        ("Remove", 1),
+        ("Sign in again", 2),
+        ("Safe writes", 3),
+    ] {
+        let mut sim = drawn(&m);
+        if label == "Safe writes" {
+            // The switch is a toggler; its container carries the id.
+            sim.click(selector::id(view::mode_toggle_id("supabase", "Work")))
+                .expect("the switch is on screen");
+        } else {
+            sim.click(label)
+                .unwrap_or_else(|_| panic!("{label} is on screen"));
+        }
+        let produced = messages(sim);
+        let ok = match (check, produced.as_slice()) {
+            (
+                0,
+                [
+                    Msg::OpenAdd {
+                        service_id,
+                        existing: None,
+                    },
+                ],
+            ) => service_id == "supabase",
+            (1, [Msg::AskRemove { service, label }]) => service == "supabase" && label == "Work",
+            (
+                2,
+                [
+                    Msg::OpenAdd {
+                        existing: Some(l), ..
+                    },
+                ],
+            ) => l == "Work",
+            (3, [Msg::ToggleMode { service, label }]) => service == "supabase" && label == "Work",
+            _ => false,
+        };
+        assert!(ok, "{label}: {produced:?}");
+    }
+}
+
+#[test]
+fn the_account_name_box_takes_text_and_enter_submits() {
+    let mut m = model();
+    update(
+        &mut m,
+        Msg::OpenAdd {
+            service_id: "vercel".to_string(),
+            existing: None,
+        },
+        NOW,
+    );
+    type_into(&mut m, ADD_LABEL_ID, "Side project");
+    assert_eq!(m.add_dialog().unwrap().label, "Side project");
+
+    let mut sim = drawn(&m);
+    sim.click(selector::id(ADD_LABEL_ID)).unwrap();
+    sim.tap_key(Named::Enter);
+    assert!(matches!(messages(sim).as_slice(), [Msg::AddSubmit]));
+
+    let mut sim = drawn(&m);
+    sim.click("Continue in browser").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::AddSubmit]));
+}
+
+#[test]
+fn the_waiting_dialogs_offer_copy_and_cancel() {
+    let mut m = model();
+    update(
+        &mut m,
+        Msg::OpenAdd {
+            service_id: "supabase".to_string(),
+            existing: None,
+        },
+        NOW,
+    );
+    update(&mut m, Msg::AddLabel("Staging".to_string()), NOW);
+    let effects = update(&mut m, Msg::AddSubmit, NOW);
+    let Effect::BeginSignIn { req, .. } = effects[0] else {
+        panic!()
+    };
+    update(
+        &mut m,
+        Msg::SignInBegun {
+            req,
+            result: Ok(AttemptInfo::Browser {
+                url: Hidden::new("https://auth.example.com/?state=abc"),
+            }),
+        },
+        NOW,
+    );
+    for (button, expected) in [
+        ("Copy link", "CopyLink"),
+        ("Open again", "OpenLinkAgain"),
+        ("Cancel", "CancelSignIn"),
+    ] {
+        let mut sim = drawn(&m);
+        sim.click(button)
+            .unwrap_or_else(|_| panic!("{button} is on screen"));
+        let produced = messages(sim);
+        assert_eq!(format!("{produced:?}"), format!("[{expected}]"));
+    }
+    // The link itself is never drawn.
+    let mut sim = drawn(&m);
+    assert!(sim.find("https://auth.example.com/?state=abc").is_err());
+    assert!(sim.find("Gives up in 5:00").is_ok(), "the countdown shows");
+}
+
+#[test]
+fn the_device_code_is_drawn_and_copyable() {
+    let mut m = model();
+    update(
+        &mut m,
+        Msg::OpenAdd {
+            service_id: "github".to_string(),
+            existing: None,
+        },
+        NOW,
+    );
+    update(&mut m, Msg::AddLabel("Samir".to_string()), NOW);
+    let effects = update(&mut m, Msg::AddSubmit, NOW);
+    let Effect::BeginSignIn { req, .. } = effects[0] else {
+        panic!()
+    };
+    update(
+        &mut m,
+        Msg::SignInBegun {
+            req,
+            result: Ok(AttemptInfo::Device {
+                user_code: Hidden::new("WDJB-MJHT"),
+                verification_uri: "https://github.com/login/device".to_string(),
+                expires_in_secs: 900,
+            }),
+        },
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    assert!(sim.find("WDJB-MJHT").is_ok());
+    sim.click("Copy code").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CopyCode]));
+}
+
+#[test]
+fn the_confirm_dialogs_have_cancel_and_confirm() {
+    let mut m = model();
+    update(
+        &mut m,
+        Msg::AskRemove {
+            service: "supabase".to_string(),
+            label: "Work".to_string(),
+        },
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    assert!(sim.find("Remove Work from Supabase?").is_ok());
+    sim.click("Remove account").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::ConfirmRemove]));
+    let mut sim = drawn(&m);
+    sim.click("Cancel").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CloseDialog]));
+
+    update(&mut m, Msg::CloseDialog, NOW);
+    update(&mut m, Msg::Navigate(Screen::Settings), NOW);
+    update(&mut m, Msg::AskReset, NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find("Reset Nexus?").is_ok());
+    assert!(
+        sim.find("• the activity log").is_ok(),
+        "the dialog lists what is removed"
+    );
+    sim.click("Reset Nexus").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::ConfirmReset]));
+}
+
+fn long_log(n: usize) -> Vec<AuditEntry> {
+    (0..n)
+        .map(|i| AuditEntry {
+            ts: format!("2026-12-18T10:{:02}:{:02}.000Z", i / 60 % 60, i % 60),
+            agent: "claude-code".to_string(),
+            service: "supabase".to_string(),
+            account: Some("Work".to_string()),
+            operation: format!("operation_number_{i}"),
+            decision: if i % 3 == 0 { Verdict::Block } else { Verdict::Allow },
+            reason: format!("Reason number {i}: this is a long explanation of why the call was decided the way it was, so it needs the whole width of the detail box to be read in full."),
+        })
+        .collect()
+}
+
+#[test]
+fn the_activity_screen_filters_searches_and_shows_the_full_reason() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Activity), NOW);
+    update(&mut m, Msg::AuditLoaded(long_log(40)), NOW);
+
+    let mut sim = drawn(&m);
+    sim.click("Blocked").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::SetAuditFilter(AuditFilter::Blocked)]
+    ));
+
+    type_into(&mut m, "activity-search", "number_39");
+    assert_eq!(m.audit_search, "number_39");
+    assert_eq!(crate::viewmodel::visible_activity(&m).len(), 1);
+
+    // Select the row; the whole reason is then on screen.
+    update(&mut m, Msg::AuditSearch(String::new()), NOW);
+    let mut sim = drawn(&m);
+    sim.click("operation_number_39").unwrap();
+    let produced = messages(sim);
+    let Some(Msg::SelectAudit(Some(index))) = produced.first().cloned() else {
+        panic!("{produced:?}")
+    };
+    update(&mut m, Msg::SelectAudit(Some(index)), NOW);
+    let reason = m.audit[index].reason.clone();
+    let mut sim = drawn(&m);
+    assert!(
+        sim.find(reason.as_str()).is_ok(),
+        "the full reason is drawn"
+    );
+}
+
+#[test]
+fn the_activity_operation_column_does_not_wrap() {
+    // The spike wrapped long operation names onto a second line. A row's height must not
+    // depend on how long the operation is.
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Activity), NOW);
+    let mut entries = long_log(2);
+    entries[1].operation = "an_extremely_long_operation_name_".repeat(8);
+    update(&mut m, Msg::AuditLoaded(entries), NOW);
+    let mut sim = drawn(&m);
+    let short = sim.find("operation_number_0").unwrap();
+    let long = sim
+        .find("an_extremely_long_operation_name_".repeat(8).as_str())
+        .unwrap();
+    let (a, b) = (short.visible_bounds().unwrap(), long.visible_bounds());
+    let b = b.expect("the long operation is visible (clipped)");
+    assert!(
+        (a.height - b.height).abs() < 1.0,
+        "short {} high, long {} high: it wrapped",
+        a.height,
+        b.height
+    );
+}
+
+#[test]
+fn scrolling_the_activity_list_moves_it() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Activity), NOW);
+    update(&mut m, Msg::AuditLoaded(long_log(200)), NOW);
+    let dir = tempfile::TempDir::new().unwrap();
+    let theme = style::theme_for(false);
+
+    let mut sim = drawn(&m);
+    let before = sim.snapshot(&theme).unwrap();
+    assert!(before.matches_hash(dir.path().join("before")).unwrap()); // writes it
+
+    sim.point_at(Point::new(600.0, 400.0));
+    sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -10.0 },
+    })]);
+    let after = sim.snapshot(&theme).unwrap();
+    assert!(
+        !after.matches_hash(dir.path().join("before")).unwrap(),
+        "the list did not move"
+    );
+}
+
+#[test]
+fn the_access_token_is_masked_and_never_drawn_as_text() {
+    let token = "feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface";
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    update(
+        &mut m,
+        Msg::ServerLoaded(ServerStatus::Running {
+            port: 20123,
+            token: Hidden::new(token),
+        }),
+        NOW,
+    );
+    update(
+        &mut m,
+        Msg::AgentsLoaded(vec![DetectedAgent {
+            id: AgentId::ClaudeCode,
+            installed: true,
+            found: "x".to_string(),
+        }]),
+        NOW,
+    );
+    update(&mut m, Msg::ShowConnect(Some(AgentId::ClaudeCode)), NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find("Access token").is_ok());
+    assert!(
+        sim.find(token).is_err(),
+        "the token must not be text on screen"
+    );
+    sim.click("Copy").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CopyToken]));
+    let mut sim = drawn(&m);
+    sim.click("Copy settings").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::CopySnippet(AgentId::ClaudeCode)]
+    ));
+}
+
+#[test]
+fn every_screen_draws_in_both_themes_without_panicking() {
+    for screen in [
+        Screen::FirstRun,
+        Screen::Services,
+        Screen::Activity,
+        Screen::Agents,
+        Screen::Settings,
+    ] {
+        let mut m = model();
+        update(&mut m, Msg::Navigate(screen), NOW);
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut hashes = Vec::new();
+        for dark in [false, true] {
+            let mut sim = drawn(&m);
+            let snap = sim.snapshot(&style::theme_for(dark)).unwrap();
+            let file = dir.path().join(format!("{dark}"));
+            assert!(snap.matches_hash(&file).unwrap());
+            hashes.push(
+                std::fs::read_to_string(dir.path().join(format!("{dark}-tiny-skia.sha256")))
+                    .unwrap(),
+            );
+        }
+        assert_ne!(
+            hashes[0], hashes[1],
+            "{screen:?} looks the same in both themes"
+        );
+    }
+}
+
+#[test]
+fn the_theme_buttons_pick_a_theme() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Settings), NOW);
+    for (label, theme) in [
+        ("Light", crate::prefs::ThemePref::Light),
+        ("Dark", crate::prefs::ThemePref::Dark),
+        ("Match the system", crate::prefs::ThemePref::System),
+    ] {
+        let mut sim = drawn(&m);
+        sim.click(label).unwrap();
+        assert!(matches!(messages(sim).as_slice(), [Msg::SetTheme(t)] if *t == theme));
+    }
+    let mut sim = drawn(&m);
+    sim.click("Copy path").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CopyConfigPath]));
+    let _ = Theme::Light;
+}

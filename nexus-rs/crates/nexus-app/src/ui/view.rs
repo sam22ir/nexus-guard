@@ -1,0 +1,1125 @@
+//! The screens. Each function reads the [`Model`] (through `viewmodel`) and returns
+//! widgets that send [`Msg`]; nothing here changes state.
+
+use iced::alignment::Vertical;
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Space, button, center, checkbox, column, container, mouse_area, opaque, pick_list, row,
+    scrollable, stack, text, text_input, toggler,
+};
+use iced::{Element, Font, Length};
+
+use nexus_core::accounts::Account;
+use nexus_core::policy::{Mode, Verdict};
+
+use crate::agents::AgentId;
+use crate::model::{
+    AddDialog, AddPhase, AuditFilter, Dialog, Flow, Model, Msg, Notice, NoticeKind, Screen,
+    ServiceInfo, SignInHow,
+};
+use crate::prefs::ThemePref;
+use crate::server::ServerStatus;
+use crate::ui::style::{self, Tone};
+use crate::viewmodel::{
+    account_count_text, agent_rows, call_text, short_time, visible_activity, visible_services,
+};
+
+pub type El<'a> = Element<'a, Msg>;
+
+/// A service in the first-run picker.
+#[derive(Clone, PartialEq, Eq)]
+struct Choice {
+    id: String,
+    name: String,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+/// The id of the account-name box, so the window can focus it when the dialog opens.
+pub const ADD_LABEL_ID: &str = "add-label";
+
+/// The id of an account's read-only / safe-writes switch (so tests can find it).
+pub fn mode_toggle_id(service: &str, label: &str) -> String {
+    format!("mode-{service}-{label}")
+}
+/// The most Activity rows drawn at once; the search and filters narrow the rest.
+const ACTIVITY_ROWS: usize = 300;
+
+fn title(s: &str) -> iced::widget::Text<'_> {
+    text(s).size(26)
+}
+
+fn muted<'a>(s: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).size(13).style(style::muted)
+}
+
+fn pill_label(label: &str, tone: Tone) -> El<'_> {
+    container(text(label).size(12))
+        .padding([2, 9])
+        .style(style::pill(tone))
+        .into()
+}
+
+fn dot(tone: Tone) -> El<'static> {
+    container(Space::new())
+        .width(10)
+        .height(10)
+        .style(style::dot(tone))
+        .into()
+}
+
+fn primary_button<'a>(label: &'a str, msg: Option<Msg>) -> iced::widget::Button<'a, Msg> {
+    button(text(label).size(14))
+        .padding([8, 16])
+        .on_press_maybe(msg)
+        .style(style::primary)
+}
+
+fn secondary_button<'a>(label: &'a str, msg: Option<Msg>) -> iced::widget::Button<'a, Msg> {
+    button(text(label).size(14))
+        .padding([8, 14])
+        .on_press_maybe(msg)
+        .style(style::secondary)
+}
+
+fn small_button<'a>(label: &'a str, msg: Msg) -> iced::widget::Button<'a, Msg> {
+    button(text(label).size(13))
+        .padding([6, 12])
+        .on_press(msg)
+        .style(style::secondary)
+}
+
+fn server_tone(status: &ServerStatus) -> (Tone, &'static str) {
+    match status {
+        ServerStatus::Running { .. } => (Tone::Good, "Server running"),
+        ServerStatus::Stopped { .. } => (Tone::Bad, "Server stopped"),
+        ServerStatus::NotSetUp => (Tone::Warn, "Server not set up"),
+        ServerStatus::Unreadable(_) => (Tone::Bad, "Server settings damaged"),
+        ServerStatus::Unknown => (Tone::Neutral, "Checking the server…"),
+    }
+}
+
+// ---- frame ---------------------------------------------------------------------------
+
+pub fn app(model: &Model, now: u64) -> El<'_> {
+    let body: El<'_> = match model.screen {
+        Screen::FirstRun => first_run(model),
+        Screen::Services => services(model),
+        Screen::Activity => activity(model),
+        Screen::Agents => agents(model),
+        Screen::Settings => settings(model),
+    };
+    let mut content = column![]
+        .spacing(14)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if let Some(notice) = &model.notice {
+        content = content.push(banner(notice));
+    }
+    content = content.push(body);
+    let main = container(content)
+        .padding(24)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    let base: El<'_> = if model.screen == Screen::FirstRun {
+        main.into()
+    } else {
+        row![sidebar(model), main]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
+    let base = container(base)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::page);
+    match dialog(model, now) {
+        None => base.into(),
+        Some((card, dismiss)) => {
+            let backdrop = center(opaque(card))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(style::scrim);
+            let layer = mouse_area(backdrop);
+            let layer = match dismiss {
+                Some(msg) => layer.on_press(msg),
+                None => layer,
+            };
+            stack(vec![base.into(), opaque(layer)]).into()
+        }
+    }
+}
+
+fn banner(notice: &Notice) -> El<'_> {
+    let tone = match notice.kind {
+        NoticeKind::Info => Tone::Accent,
+        NoticeKind::Error => Tone::Bad,
+    };
+    container(
+        row![
+            text(&notice.text).size(14).width(Length::Fill),
+            button(text("Dismiss").size(13))
+                .padding([4, 10])
+                .on_press(Msg::DismissNotice)
+                .style(style::secondary),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+    )
+    .padding([10, 14])
+    .width(Length::Fill)
+    .style(style::banner(tone))
+    .into()
+}
+
+fn nav_button(label: &str, screen: Screen, current: Screen) -> El<'_> {
+    button(text(label).size(15))
+        .width(Length::Fill)
+        .padding([10, 14])
+        .on_press(Msg::Navigate(screen))
+        .style(style::flat(screen == current))
+        .into()
+}
+
+fn sidebar(model: &Model) -> El<'_> {
+    let (tone, label) = server_tone(&model.server);
+    let content = column![
+        column![
+            text("Nexus").size(22),
+            text("Your accounts, one door").size(12).style(style::muted),
+        ]
+        .spacing(2),
+        column![
+            nav_button("Services", Screen::Services, model.screen),
+            nav_button("Activity", Screen::Activity, model.screen),
+            nav_button("Agents", Screen::Agents, model.screen),
+            nav_button("Settings", Screen::Settings, model.screen),
+        ]
+        .spacing(4),
+        Space::new().height(Length::Fill),
+        row![dot(tone), text(label).size(13)]
+            .spacing(8)
+            .align_y(Vertical::Center),
+    ]
+    .spacing(22);
+    container(content)
+        .padding(18)
+        .width(210)
+        .height(Length::Fill)
+        .style(style::sidebar)
+        .into()
+}
+
+// ---- services ------------------------------------------------------------------------
+
+fn how_badge(how: SignInHow) -> El<'static> {
+    match how {
+        SignInHow::Browser => pill_label("Browser", Tone::Neutral),
+        SignInHow::DeviceCode => pill_label("Device code", Tone::Neutral),
+        SignInHow::None => pill_label("Display only", Tone::Warn),
+    }
+}
+
+fn services(model: &Model) -> El<'_> {
+    let mut list = column![].spacing(4);
+    let rows = visible_services(model);
+    if rows.is_empty() {
+        list = list.push(muted("No service matches that search.").size(14));
+    }
+    for service in rows {
+        let count = model.accounts_of(&service.id).count();
+        let selected = model.selected_service.as_deref() == Some(service.id.as_str());
+        let item = row![
+            column![text(&service.name).size(15), {
+                let counts = text(account_count_text(count)).size(12);
+                if count > 0 {
+                    counts.style(style::toned(Tone::Good))
+                } else {
+                    counts.style(style::muted)
+                }
+            },]
+            .spacing(2)
+            .width(Length::Fill),
+            how_badge(service.how),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+        list = list.push(
+            button(item)
+                .width(Length::Fill)
+                .padding([9, 12])
+                .on_press(Msg::SelectService(service.id.clone()))
+                .style(style::flat(selected)),
+        );
+    }
+    let left = column![
+        text_input("Search services", &model.service_search)
+            .id("service-search")
+            .on_input(Msg::ServiceSearch)
+            .padding(10)
+            .style(style::input),
+        scrollable(list).height(Length::Fill),
+    ]
+    .spacing(12)
+    .width(300)
+    .height(Length::Fill);
+
+    let detail: El<'_> = match model
+        .selected_service
+        .as_deref()
+        .and_then(|id| model.service(id))
+    {
+        Some(service) => service_detail(model, service),
+        None => container(muted("Pick a service on the left.").size(14))
+            .padding(24)
+            .into(),
+    };
+    row![left, detail].spacing(16).height(Length::Fill).into()
+}
+
+fn sign_in_sentence(how: SignInHow) -> &'static str {
+    match how {
+        SignInHow::Browser => "You sign in on the service's own page in your browser.",
+        SignInHow::DeviceCode => "You type a short code in at the service's website.",
+        SignInHow::None => "Nexus has no address for this service and never contacts it.",
+    }
+}
+
+fn service_detail<'a>(model: &'a Model, service: &'a ServiceInfo) -> El<'a> {
+    let mut accounts = column![].spacing(10);
+    let mut any = false;
+    for account in model.accounts_of(&service.id) {
+        any = true;
+        accounts = accounts.push(account_card(account));
+    }
+    if !any {
+        accounts = accounts
+            .push(muted("No accounts yet. Add one to let agents use this service.").size(14));
+    }
+    let add: El<'_> = match &service.unavailable {
+        None => primary_button(
+            "Add account",
+            Some(Msg::OpenAdd {
+                service_id: service.id.clone(),
+                existing: None,
+            }),
+        )
+        .into(),
+        Some(reason) => column![
+            primary_button("Add account", None),
+            text(reason).size(13).style(style::toned(Tone::Warn)),
+        ]
+        .spacing(8)
+        .into(),
+    };
+    let mut body = column![
+        title(&service.name),
+        text(match &service.host {
+            Some(host) => format!("{host} · {}", sign_in_sentence(service.how)),
+            None => sign_in_sentence(service.how).to_string(),
+        })
+        .size(14)
+        .style(style::muted),
+    ]
+    .spacing(6);
+    if let Some(error) = &model.accounts_error {
+        body = body.push(
+            text(format!("Could not read the account list: {error}"))
+                .size(13)
+                .style(style::toned(Tone::Bad)),
+        );
+    }
+    body = body
+        .push(Space::new().height(8))
+        .push(text("Accounts").size(16))
+        .push(accounts)
+        .push(Space::new().height(4))
+        .push(add);
+    container(scrollable(body).height(Length::Fill))
+        .padding(22)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::card)
+        .into()
+}
+
+fn account_card(account: &Account) -> El<'_> {
+    let (service, label) = (account.service.clone(), account.label.clone());
+    let safe = account.mode == Mode::SafeWrites;
+    let explain = match account.mode {
+        Mode::ReadOnly => "Read-only: agents can look, but nothing can be changed.",
+        Mode::SafeWrites => {
+            "Safe writes: agents may make changes the service calls non-destructive."
+        }
+    };
+    let (svc2, lbl2) = (account.service.clone(), account.label.clone());
+    container(
+        column![
+            row![
+                text(&account.label).size(16).width(Length::Fill),
+                container(
+                    toggler(safe)
+                        .label("Safe writes")
+                        .text_size(13)
+                        .on_toggle(move |_| Msg::ToggleMode {
+                            service: service.clone(),
+                            label: label.clone(),
+                        })
+                )
+                .id(mode_toggle_id(&account.service, &account.label)),
+            ]
+            .align_y(Vertical::Center)
+            .spacing(16),
+            text(explain).size(13).style(style::muted),
+            row![
+                Space::new().width(Length::Fill),
+                small_button(
+                    "Sign in again",
+                    Msg::OpenAdd {
+                        service_id: account.service.clone(),
+                        existing: Some(account.label.clone()),
+                    }
+                ),
+                button(text("Remove").size(13))
+                    .padding([6, 12])
+                    .on_press(Msg::AskRemove {
+                        service: svc2,
+                        label: lbl2,
+                    })
+                    .style(style::danger),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(style::inset)
+    .into()
+}
+
+// ---- activity ------------------------------------------------------------------------
+
+fn filter_button(label: &str, filter: AuditFilter, current: AuditFilter) -> El<'_> {
+    button(text(label).size(13))
+        .padding([6, 14])
+        .on_press(Msg::SetAuditFilter(filter))
+        .style(style::segment(filter == current))
+        .into()
+}
+
+fn verdict_pill(verdict: Verdict) -> El<'static> {
+    match verdict {
+        Verdict::Allow => pill_label("Allowed", Tone::Good),
+        Verdict::Block => pill_label("Blocked", Tone::Bad),
+    }
+}
+
+fn activity(model: &Model) -> El<'_> {
+    let rows = visible_activity(model);
+    let total = rows.len();
+    let header = row![
+        title("Activity"),
+        Space::new().width(Length::Fill),
+        small_button("Refresh", Msg::Refresh),
+    ]
+    .align_y(Vertical::Center);
+    let controls = row![
+        filter_button("All", AuditFilter::All, model.audit_filter),
+        filter_button("Allowed", AuditFilter::Allowed, model.audit_filter),
+        filter_button("Blocked", AuditFilter::Blocked, model.audit_filter),
+        text_input(
+            "Search agent, service, account, operation or reason",
+            &model.audit_search
+        )
+        .id("activity-search")
+        .on_input(Msg::AuditSearch)
+        .padding(8)
+        .style(style::input),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center);
+
+    let mut list = column![].spacing(2);
+    if rows.is_empty() {
+        let message = if model.audit.is_empty() {
+            "Nothing yet. When an agent calls Nexus, each decision is listed here."
+        } else {
+            "No lines match the filter and search."
+        };
+        list = list.push(container(muted(message).size(14)).padding(14));
+    }
+    for activity_row in rows.iter().take(ACTIVITY_ROWS) {
+        let e = activity_row.entry;
+        let selected = model.selected_audit == Some(activity_row.index);
+        let who = match &e.account {
+            Some(account) => format!("{} / {account}", e.service),
+            None => e.service.clone(),
+        };
+        let cells = row![
+            text(short_time(&e.ts))
+                .size(13)
+                .width(146)
+                .wrapping(Wrapping::None),
+            container(verdict_pill(e.decision)).width(86),
+            text(&e.agent).size(13).width(120).wrapping(Wrapping::None),
+            text(who).size(13).width(190).wrapping(Wrapping::None),
+            container(text(&e.operation).size(13).wrapping(Wrapping::None))
+                .width(Length::Fill)
+                .clip(true),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center);
+        list = list.push(
+            button(cells)
+                .width(Length::Fill)
+                .padding([7, 10])
+                .on_press(Msg::SelectAudit(if selected {
+                    None
+                } else {
+                    Some(activity_row.index)
+                }))
+                .style(style::flat(selected)),
+        );
+    }
+    let heading = row![
+        text("Time (UTC)").size(12).width(146),
+        text("Decision").size(12).width(86),
+        text("Agent").size(12).width(120),
+        text("Service / account").size(12).width(190),
+        text("Operation").size(12).width(Length::Fill),
+    ]
+    .spacing(10)
+    .padding([0, 10]);
+    let mut page = column![
+        header,
+        controls,
+        text(count_line(model, total)).size(13).style(style::muted),
+        container(heading).style(|t: &iced::Theme| iced::widget::container::Style {
+            text_color: Some(style::colors(t).muted),
+            ..Default::default()
+        }),
+        scrollable(list).height(Length::Fill),
+    ]
+    .spacing(10)
+    .height(Length::Fill);
+    if let Some(index) = model.selected_audit
+        && let Some(e) = model.audit.get(index)
+    {
+        page = page.push(audit_detail(e));
+    }
+    page.into()
+}
+
+fn count_line(model: &Model, shown: usize) -> String {
+    let total = model.audit.len();
+    if shown > ACTIVITY_ROWS {
+        format!("Showing the newest {ACTIVITY_ROWS} of {shown} matching lines ({total} loaded).")
+    } else if shown == total {
+        format!(
+            "{total} decision{} loaded.",
+            if total == 1 { "" } else { "s" }
+        )
+    } else {
+        format!("{shown} of {total} decisions match.")
+    }
+}
+
+fn audit_detail(e: &nexus_core::audit::AuditEntry) -> El<'_> {
+    let account = e.account.as_deref().unwrap_or("(none)");
+    container(
+        column![
+            row![
+                verdict_pill(e.decision),
+                text(format!("{} UTC", short_time(&e.ts))).size(13),
+                Space::new().width(Length::Fill),
+                small_button("Close", Msg::SelectAudit(None)),
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
+            text(format!(
+                "{} asked {} (account {account}) to run {}.",
+                e.agent, e.service, e.operation
+            ))
+            .size(14),
+            text("Reason").size(12).style(style::muted),
+            text(&e.reason).size(14),
+        ]
+        .spacing(6),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(style::card)
+    .into()
+}
+
+// ---- agents --------------------------------------------------------------------------
+
+fn server_card(model: &Model) -> El<'_> {
+    let (tone, label) = server_tone(&model.server);
+    let detail = match &model.server {
+        ServerStatus::Running { port, .. } => {
+            format!("Listening on 127.0.0.1:{port}. Agents reach Nexus even when this window is closed.")
+        }
+        ServerStatus::Stopped { port, .. } => format!(
+            "Nothing answers on 127.0.0.1:{port}. Run `nexus serve` in a terminal to start it."
+        ),
+        ServerStatus::NotSetUp => {
+            "The server has never run on this computer. Run `nexus serve` in a terminal once to set it up."
+                .to_string()
+        }
+        ServerStatus::Unreadable(why) => why.clone(),
+        ServerStatus::Unknown => "Looking…".to_string(),
+    };
+    let mut col = column![
+        row![dot(tone), text(label).size(18)]
+            .spacing(10)
+            .align_y(Vertical::Center),
+        text(detail).size(14).style(style::muted),
+    ]
+    .spacing(8);
+    if let Some(url) = model.server.url() {
+        col = col.push(
+            row![
+                text("Address").size(13).width(90).style(style::muted),
+                text(url).size(13).font(Font::MONOSPACE),
+            ]
+            .spacing(8),
+        );
+    }
+    if let Some(token) = model.server.token() {
+        // A real masked field: the access token is never drawn as text.
+        col = col.push(
+            row![
+                text("Access token").size(13).width(90).style(style::muted),
+                text_input("", token.expose())
+                    .secure(true)
+                    .padding(6)
+                    .style(style::input)
+                    .width(260),
+                small_button("Copy", Msg::CopyToken),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        );
+    }
+    if !model.server.is_running() {
+        col = col.push(small_button("Copy `nexus serve`", Msg::CopyServeCommand));
+    }
+    container(col)
+        .padding(18)
+        .width(Length::Fill)
+        .style(style::card)
+        .into()
+}
+
+fn agents(model: &Model) -> El<'_> {
+    let header = row![
+        title("Agents"),
+        Space::new().width(Length::Fill),
+        small_button("Refresh", Msg::Refresh),
+    ]
+    .align_y(Vertical::Center);
+    let mut list = column![].spacing(10);
+    for agent in agent_rows(model) {
+        let open = model.connect_agent == Some(agent.id);
+        let status = if agent.installed {
+            pill_label("Found", Tone::Good)
+        } else {
+            pill_label("Not found", Tone::Neutral)
+        };
+        let mut card = column![
+            row![
+                column![
+                    row![text(agent.id.name()).size(16), status]
+                        .spacing(10)
+                        .align_y(Vertical::Center),
+                    text(agent.found).size(12).style(style::muted),
+                    text(call_text(&agent.summary)).size(13),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                if open {
+                    small_button("Hide", Msg::ShowConnect(None))
+                } else {
+                    small_button("Connect", Msg::ShowConnect(Some(agent.id)))
+                },
+            ]
+            .align_y(Vertical::Center)
+            .spacing(12),
+        ]
+        .spacing(10);
+        if open {
+            card = card.push(connect_panel(model, agent.id));
+        }
+        list = list.push(
+            container(card)
+                .padding(14)
+                .width(Length::Fill)
+                .style(style::card),
+        );
+    }
+    column![
+        header,
+        scrollable(
+            column![server_card(model), list]
+                .spacing(14)
+                .padding([0, 12])
+        )
+        .height(Length::Fill),
+    ]
+    .spacing(12)
+    .height(Length::Fill)
+    .into()
+}
+
+fn connect_panel(model: &Model, agent: AgentId) -> El<'_> {
+    let Some(shown) = crate::model::shown_snippet(model, agent) else {
+        return container(
+            text("Start the server first (see above); the settings need its address and token.")
+                .size(14),
+        )
+        .padding(12)
+        .style(style::inset)
+        .into();
+    };
+    let mut col = column![
+        text(format!("Add this to {}", shown.file)).size(13),
+        container(text(shown.body).size(12).font(Font::MONOSPACE))
+            .padding(12)
+            .width(Length::Fill)
+            .style(style::inset),
+    ]
+    .spacing(8);
+    if let Some(note) = shown.note {
+        col = col.push(text(note).size(12).style(style::muted));
+    }
+    col.push(
+        row![
+            small_button("Copy settings", Msg::CopySnippet(agent)),
+            text("The copy includes your access token; the picture above does not.")
+                .size(12)
+                .style(style::muted),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+    )
+    .push(
+        text("Nexus does not edit your agent's files yet. Paste this in yourself.")
+            .size(12)
+            .style(style::muted),
+    )
+    .into()
+}
+
+// ---- settings ------------------------------------------------------------------------
+
+fn theme_button(pref: ThemePref, current: ThemePref) -> El<'static> {
+    button(text(pref.label()).size(13))
+        .padding([6, 14])
+        .on_press(Msg::SetTheme(pref))
+        .style(style::segment(pref == current))
+        .into()
+}
+
+fn settings(model: &Model) -> El<'_> {
+    let theme = ThemePref::ALL.iter().fold(row![].spacing(8), |r, &p| {
+        r.push(theme_button(p, model.prefs.theme))
+    });
+    let body = column![
+        title("Settings"),
+        container(
+            column![
+                text("Appearance").size(16),
+                theme,
+            ]
+            .spacing(10)
+        )
+        .padding(18)
+        .width(Length::Fill)
+        .style(style::card),
+        container(
+            column![
+                text("Nexus folder").size(16),
+                text("Accounts, modes and the activity log live here. Sign-in tokens are not in it: they are in your system keychain.")
+                    .size(13)
+                    .style(style::muted),
+                row![
+                    text_input("", &model.config_dir)
+                        .padding(8)
+                        .style(style::input)
+                        .width(Length::Fill),
+                    small_button("Copy path", Msg::CopyConfigPath),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(8)
+        )
+        .padding(18)
+        .width(Length::Fill)
+        .style(style::card),
+        container(
+            column![
+                text("Reset").size(16),
+                text("Remove every account, its saved sign-in and the activity log, and start over.")
+                    .size(13)
+                    .style(style::muted),
+                button(text("Reset Nexus…").size(14))
+                    .padding([8, 14])
+                    .on_press(Msg::AskReset)
+                    .style(style::danger),
+            ]
+            .spacing(8)
+        )
+        .padding(18)
+        .width(Length::Fill)
+        .style(style::card),
+        muted(format!("Nexus {}", env!("CARGO_PKG_VERSION"))),
+    ]
+    .spacing(14);
+    scrollable(body).height(Length::Fill).into()
+}
+
+// ---- first run -----------------------------------------------------------------------
+
+fn first_run(model: &Model) -> El<'_> {
+    let (tone, label) = server_tone(&model.server);
+    let server = column![
+        text("1. The Nexus server").size(16),
+        row![dot(tone), text(label).size(14)]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        text(
+            "Agents talk to a small server on this computer. If it is not running, run `nexus serve` in a terminal."
+        )
+        .size(13)
+        .style(style::muted),
+        if model.server.is_running() {
+            Element::from(Space::new())
+        } else {
+            small_button("Copy `nexus serve`", Msg::CopyServeCommand).into()
+        },
+    ]
+    .spacing(8);
+
+    let mut agents = column![
+        text("2. Your agents").size(16),
+        text("Tick the ones you use. Nexus does not edit their settings yet: open Agents afterwards and copy the settings for each.")
+            .size(13)
+            .style(style::muted),
+    ]
+    .spacing(8);
+    for detected in &model.agents {
+        let id = detected.id;
+        let label = if detected.installed {
+            format!("{} (found)", id.name())
+        } else {
+            id.name().to_string()
+        };
+        agents = agents.push(
+            checkbox(model.first_run_agents.contains(&id))
+                .label(label)
+                .on_toggle(move |_| Msg::FirstRunToggleAgent(id)),
+        );
+    }
+
+    let choices: Vec<Choice> = model
+        .services
+        .iter()
+        .filter(|s| s.unavailable.is_none())
+        .map(|s| Choice {
+            id: s.id.clone(),
+            name: s.name.clone(),
+        })
+        .collect();
+    let picked = model
+        .selected_service
+        .as_ref()
+        .and_then(|id| choices.iter().find(|c| &c.id == id).cloned());
+    let add_msg = picked.as_ref().map(|c| Msg::OpenAdd {
+        service_id: c.id.clone(),
+        existing: None,
+    });
+    let have = model.accounts.len();
+    let account = column![
+        text("3. Your first account").size(16),
+        text(if have == 0 {
+            "Add an account to a service so agents have something to use.".to_string()
+        } else {
+            format!(
+                "{} added. You can add more later in Services.",
+                account_count_text(have)
+            )
+        })
+        .size(13)
+        .style(style::muted),
+        row![
+            pick_list(choices, picked, |c: Choice| Msg::SelectService(c.id))
+                .placeholder("Choose a service")
+                .padding(8)
+                .width(240),
+            primary_button("Add account", add_msg),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+    ]
+    .spacing(8);
+
+    let card = container(
+        column![
+            column![
+                text("Welcome to Nexus").size(28),
+                text("Agents use your accounts through Nexus, and never hold a key.")
+                    .size(14)
+                    .style(style::muted),
+            ]
+            .spacing(4),
+            server,
+            agents,
+            account,
+            row![
+                Space::new().width(Length::Fill),
+                primary_button(
+                    if have == 0 { "Skip for now" } else { "Finish" },
+                    Some(Msg::FirstRunFinish)
+                ),
+            ],
+        ]
+        .spacing(20),
+    )
+    .padding(28)
+    .width(640)
+    .style(style::card);
+    scrollable(center(card).width(Length::Fill))
+        .height(Length::Fill)
+        .into()
+}
+
+// ---- dialogs -------------------------------------------------------------------------
+
+/// The open dialog, if any, and what clicking outside it does.
+fn dialog(model: &Model, now: u64) -> Option<(El<'_>, Option<Msg>)> {
+    match model.dialog.as_ref()? {
+        Dialog::Add(add) => {
+            let in_flight = !matches!(add.phase, AddPhase::Form);
+            let dismiss = if in_flight {
+                None
+            } else {
+                Some(Msg::CloseDialog)
+            };
+            Some((add_dialog(model, add, now), dismiss))
+        }
+        Dialog::ConfirmRemove {
+            service_name,
+            label,
+            service,
+        } => Some((
+            confirm_remove(service_name, service, label),
+            Some(Msg::CloseDialog),
+        )),
+        Dialog::ConfirmReset => Some((confirm_reset(model), Some(Msg::CloseDialog))),
+    }
+}
+
+fn dialog_card<'a>(content: impl Into<El<'a>>) -> El<'a> {
+    container(content)
+        .padding(24)
+        .width(460)
+        .style(style::card)
+        .into()
+}
+
+fn countdown(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn add_dialog<'a>(model: &'a Model, add: &'a AddDialog, now: u64) -> El<'a> {
+    let service = model.service_name(&add.service_id);
+    let how = model.service(&add.service_id).map(|s| s.how);
+    match &add.phase {
+        AddPhase::Form => {
+            let heading = if add.existing {
+                format!("Sign in again to {}", add.label)
+            } else {
+                format!("Add a {service} account")
+            };
+            let hint = match how {
+                Some(SignInHow::DeviceCode) => format!(
+                    "Nexus shows you a short code to type in at {service}'s website. Nexus never sees your password."
+                ),
+                _ => format!(
+                    "Nexus opens {service}'s own sign-in page in your browser. Nexus never sees your password."
+                ),
+            };
+            let mut col = column![text(heading).size(20)].spacing(10);
+            if !add.existing {
+                col = col
+                    .push(
+                        text("Name this account. Agents will ask for it by this name, for example Work or Personal.")
+                            .size(13)
+                            .style(style::muted),
+                    )
+                    .push(
+                        text_input("Account name", &add.label)
+                            .id(ADD_LABEL_ID)
+                            .on_input(Msg::AddLabel)
+                            .on_submit(Msg::AddSubmit)
+                            .padding(10)
+                            .style(style::input),
+                    );
+            }
+            col = col.push(text(hint).size(13).style(style::muted));
+            if let Some(error) = &add.error {
+                col = col.push(text(error).size(14).style(style::toned(Tone::Bad)));
+            }
+            col = col.push(
+                row![
+                    Space::new().width(Length::Fill),
+                    secondary_button("Cancel", Some(Msg::CloseDialog)),
+                    primary_button(
+                        if how == Some(SignInHow::DeviceCode) {
+                            "Get code"
+                        } else {
+                            "Continue in browser"
+                        },
+                        Some(Msg::AddSubmit)
+                    ),
+                ]
+                .spacing(8),
+            );
+            dialog_card(col)
+        }
+        AddPhase::Starting { .. } => dialog_card(
+            column![
+                text(format!("Contacting {service}…")).size(20),
+                text("Finding the sign-in page. This takes a few seconds.")
+                    .size(13)
+                    .style(style::muted),
+                row![
+                    Space::new().width(Length::Fill),
+                    secondary_button("Cancel", Some(Msg::CancelSignIn)),
+                ],
+            ]
+            .spacing(10),
+        ),
+        AddPhase::Waiting { flow, deadline, .. } => {
+            let left = deadline.saturating_sub(now);
+            let clock = text(format!("Gives up in {}", countdown(left)))
+                .size(13)
+                .style(style::muted);
+            match flow {
+                Flow::Browser { .. } => dialog_card(
+                    column![
+                        text(format!("Waiting for {service}…")).size(20),
+                        text("Finish signing in in your browser, then come back. Nexus opened the page for you.")
+                            .size(14),
+                        text("No browser, or it opened the wrong one? Copy the link and paste it into the browser you want.")
+                            .size(13)
+                            .style(style::muted),
+                        clock,
+                        row![
+                            Space::new().width(Length::Fill),
+                            secondary_button("Copy link", Some(Msg::CopyLink)),
+                            secondary_button("Open again", Some(Msg::OpenLinkAgain)),
+                            secondary_button("Cancel", Some(Msg::CancelSignIn)),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(10),
+                ),
+                Flow::Device { user_code, uri } => dialog_card(
+                    column![
+                        text(format!("Enter this code at {service}")).size(20),
+                        container(
+                            text(user_code.expose())
+                                .size(34)
+                                .font(Font::MONOSPACE)
+                        )
+                        .padding([12, 20])
+                        .width(Length::Fill)
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .style(style::inset),
+                        text(format!("Type it in at {uri}. Nexus opened the page for you."))
+                            .size(13)
+                            .style(style::muted),
+                        clock,
+                        row![
+                            Space::new().width(Length::Fill),
+                            secondary_button("Copy code", Some(Msg::CopyCode)),
+                            secondary_button("Open page", Some(Msg::OpenLinkAgain)),
+                            secondary_button("Cancel", Some(Msg::CancelSignIn)),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(10),
+                ),
+            }
+        }
+    }
+}
+
+fn confirm_remove<'a>(service_name: &'a str, _service: &'a str, label: &'a str) -> El<'a> {
+    dialog_card(
+        column![
+            text(format!("Remove {label} from {service_name}?")).size(20),
+            text(
+                "Nexus forgets this account and deletes its saved sign-in from your system keychain. Agents that name it will be told it does not exist."
+            )
+            .size(14),
+            text(format!(
+                "This does not sign you out on {service_name}'s website."
+            ))
+            .size(13)
+            .style(style::muted),
+            row![
+                Space::new().width(Length::Fill),
+                secondary_button("Cancel", Some(Msg::CloseDialog)),
+                button(text("Remove account").size(14))
+                    .padding([8, 14])
+                    .on_press(Msg::ConfirmRemove)
+                    .style(style::danger_solid),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10),
+    )
+}
+
+fn confirm_reset(model: &Model) -> El<'_> {
+    let accounts = model.accounts.len();
+    dialog_card(
+        column![
+            text("Reset Nexus?").size(20),
+            text("This removes:").size(14),
+            column![
+                text(format!(
+                    "• {} and each one's saved sign-in in your system keychain",
+                    account_count_text(accounts).to_lowercase()
+                ))
+                .size(14),
+                text("• every account's mode (read-only or safe writes)").size(14),
+                text("• the activity log").size(14),
+                text("• custom services, and these app settings (theme, welcome screen)").size(14),
+            ]
+            .spacing(4),
+            text("It keeps the server's address and access token, so agents you connected keep working. Accounts cannot be recovered: you would sign in to each again.")
+                .size(13)
+                .style(style::muted),
+            row![
+                Space::new().width(Length::Fill),
+                secondary_button("Cancel", Some(Msg::CloseDialog)),
+                button(text("Reset Nexus").size(14))
+                    .padding([8, 14])
+                    .on_press(Msg::ConfirmReset)
+                    .style(style::danger_solid),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10),
+    )
+}

@@ -2,7 +2,7 @@
 
 The Rust rebuild of Nexus (v1): a local bucket of services, each with several signed-in accounts. See `docs/v1-rust-plan.md` for the plan. This folder is its own Cargo workspace and does not touch `src-tauri/`, `mcp/` or `src/`.
 
-Status: **M1 (`nexus-core`), M2 (`nexus-mcp`, `nexus serve`) and M3 (`nexus-auth`, built and tested with fakes; the real-account run is still to do)**.
+Status: **M1 (`nexus-core`), M2 (`nexus-mcp`, `nexus serve`), M3 (`nexus-auth`, built and tested with fakes; the real-account run is still to do) and M4 (the iced control panel in `nexus-app`)**.
 
 ```sh
 cd nexus-rs
@@ -11,6 +11,7 @@ cargo test -- --ignored          # the live keychain round trip
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo run -p nexus-app -- serve  # the MCP server, in the foreground (Ctrl-C to stop)
+cargo run -p nexus-app           # the control panel (no arguments)
 ```
 
 `nexus serve` listens on 127.0.0.1 on a random port chosen at first run. The port and a random bearer token are kept in `local-server.json` in the config folder (`0600`); the token is never printed.
@@ -54,6 +55,35 @@ No secret-holding type has `Debug` or `Display`; a compile-time test keeps it th
 
 The SDK choice, the Supabase allowlist evidence and the per-agent header table are in `docs/v1-rust-plan.md`, section "M2 decisions".
 
+## Built (`nexus-app` control panel, M4)
+
+`nexus` with no arguments opens the window (iced 0.14.0, software renderer only). `nexus serve` is the same binary and never starts any UI code.
+
+| Module | What it does |
+|---|---|
+| `model` | `Model`, `Msg`, `Effect` and `update`: every screen's logic as one pure function, tested without a window |
+| `viewmodel` | What each screen lists: service search and ordering, activity filter and search, agent rows |
+| `backend` | The `Backend` trait and `run_effect`; `RealBackend` over `nexus-core` (accounts, audit, keychain) and `nexus-auth` (sign-in), with the clock, link opener and secret store injected |
+| `signin` | `SignInDriver`, `Attempt` and `Completed`: the real driver wraps `AuthClient` and `finish_sign_in`; sign-in handles stay in the backend, so no message carries a token, code or verifier |
+| `server`, `agents` | Server status (`local-server.json` plus `/healthz`), installed-agent detection, whether each agent has called, and the copy-paste connect snippets |
+| `prefs` | Theme and first-run, in `app-settings.json` |
+| `ui` | The iced shell (`app`), the widgets (`view`), colours with a contrast test (`style`) |
+| `fake` (tests and `demo` only) | `FakeSignIn`, `RecordingOpener`, `ManualClock`, and the sample data for `--demo` |
+
+Tests: `src/tests/` (`logic` for the model, `flows` for the backend with a temp config folder and the in-memory keychain, `widgets` for the drawn widgets driven by `iced_test`).
+
+Screenshots of every screen, light and dark, are in `docs/ui-screenshots/`. To regenerate them, and to try the panel without touching a real keychain or provider:
+
+```sh
+mkdir /tmp/nexus-demo
+NEXUS_CONFIG_DIR=/tmp/nexus-demo ICED_BACKEND=tiny-skia \
+  cargo run -p nexus-app --features demo -- --demo               # fake sign-ins, in-memory keychain
+NEXUS_CONFIG_DIR=/tmp/nexus-demo ICED_BACKEND=tiny-skia \
+  cargo run -p nexus-app --features demo -- --demo --tour out    # save the screenshots to out/
+```
+
+`--demo`, `--tour` and `--scale <percent>` (draw at 200% to check a HiDPI layout) exist only when built with `--features demo`, and `--demo` refuses to start unless `NEXUS_CONFIG_DIR` is set. Nothing in a release build can switch the fakes on.
+
 ## Not built
 
 - Registering `nexus serve` as a login service (M5). It runs in the foreground only.
@@ -61,7 +91,7 @@ The SDK choice, the Supabase allowlist evidence and the per-agent header table a
 - A real sign-in against a real provider: only fakes were used (`docs/m3-manual-test.md` has the steps). The Supabase publishable-key paste flow was dropped on purpose.
 - Revoking a token at the provider when an account is removed.
 - Sharing a refresh between the app and `nexus serve` at the same instant (the lock is per process).
-- The iced app, agent connect and packaging (M4, M5).
+- Writing agent config files (the Agents screen only shows a snippet to copy), installers, signing and auto-update (M5).
 - Loading or saving user-added services (`custom-services.json` has a path but no reader or writer).
 - Per-account resource limits, environments, Guard overrides and the cost axis (out of v1).
 - Zeroizing secrets in memory.

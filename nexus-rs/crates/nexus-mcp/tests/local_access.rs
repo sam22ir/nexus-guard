@@ -128,3 +128,36 @@ fn bearer_values_are_parsed() {
     assert_eq!(bearer_of("Basic abc"), None);
     assert_eq!(bearer_of("abc"), None);
 }
+
+/// The control panel only reads: `load` never makes the file, and reads what the server made.
+#[test]
+fn load_reads_without_creating() {
+    let (_dir, paths) = paths();
+    assert!(LocalAccess::load(&paths).unwrap().is_none());
+    assert!(
+        !LocalAccess::path(&paths).exists(),
+        "load must not create it"
+    );
+
+    let made = LocalAccess::load_or_create(&paths).unwrap();
+    let read = LocalAccess::load(&paths)
+        .unwrap()
+        .expect("the file exists now");
+    assert_eq!(read.port(), made.port());
+    assert_eq!(read.token().expose(), made.token().expose());
+}
+
+#[test]
+fn load_reports_a_damaged_file_and_leaves_it_alone() {
+    let (_dir, paths) = paths();
+    std::fs::create_dir_all(paths.dir()).unwrap();
+    std::fs::write(LocalAccess::path(&paths), "not json").unwrap();
+    assert!(matches!(
+        LocalAccess::load(&paths),
+        Err(AccessError::Damaged(_))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(LocalAccess::path(&paths)).unwrap(),
+        "not json"
+    );
+}
