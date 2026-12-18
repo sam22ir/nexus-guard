@@ -212,11 +212,11 @@ fn a_service_with_no_address_always_blocks() {
 
 // ---- native allowlists (providers.test.mjs, github-native.test.mjs) ----------------------------------
 
-/// Node: "github allowlist is read-only and enforced" (providers) — KEEP, with the sizes
-/// the plan quotes (10 and 19).
+/// Node: "github allowlist is read-only and enforced" (providers) — ADAPT: the plan's ten
+/// Supabase tools plus the four account tools M2 added so an agent can find a project id.
 #[test]
-fn the_native_read_lists_are_the_plans_ten_and_nineteen() {
-    assert_eq!(SUPABASE_READ_TOOLS.len(), 10);
+fn the_native_read_lists_are_fourteen_and_nineteen() {
+    assert_eq!(SUPABASE_READ_TOOLS.len(), 14);
     assert_eq!(GITHUB_READ_TOOLS.len(), 19);
     assert!(
         GITHUB_READ_TOOLS.contains(&"get_file_contents")
@@ -227,6 +227,18 @@ fn the_native_read_lists_are_the_plans_ten_and_nineteen() {
         SUPABASE_READ_TOOLS.contains(&"list_tables")
             && !SUPABASE_READ_TOOLS.contains(&"apply_migration")
     );
+}
+
+/// Node: NEW (M2) — with no `project_ref` pin, an agent finds a project id through the four
+/// account-level read tools, in every mode.
+#[test]
+fn an_agent_can_find_a_supabase_project_id_in_any_mode() {
+    let sb = service("supabase");
+    for mode in [Mode::ReadOnly, Mode::SafeWrites] {
+        for op in ["list_organizations", "get_organization", "list_projects", "get_project"] {
+            assert_eq!(decide(&sb, "main", op, None, mode).verdict, Verdict::Allow, "{op}");
+        }
+    }
 }
 
 /// Node: "github execute: reads allow, writes block, unknown requires approval"
@@ -252,7 +264,8 @@ fn native_services_allow_only_their_list_in_every_mode() {
             (&gh, "some_future_github_xyz"),
             (&sb, "apply_migration"),
             (&sb, "execute_sql"),
-            (&sb, "list_projects"),
+            (&sb, "create_project"),
+            (&sb, "get_publishable_keys"),
         ] {
             let d = decide(svc, "x", op, None, mode);
             assert_eq!(d.verdict, Verdict::Block, "{op}");
@@ -264,11 +277,11 @@ fn native_services_allow_only_their_list_in_every_mode() {
 /// Node: NEW — `classify` is advice for the reason text, never a grant.
 #[test]
 fn a_name_that_looks_like_a_read_is_not_allowed_unless_listed() {
-    assert_eq!(classify("list_projects"), OpClass::Read);
+    assert_eq!(classify("get_publishable_keys"), OpClass::Read);
     let d = decide(
         &service("supabase"),
         "main",
-        "list_projects",
+        "get_publishable_keys",
         None,
         Mode::SafeWrites,
     );

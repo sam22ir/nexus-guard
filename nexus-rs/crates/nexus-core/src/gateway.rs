@@ -282,6 +282,20 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
         &self.audit
     }
 
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn paths(&self) -> &ConfigPaths {
+        &self.paths
+    }
+
+    /// The credential store, for callers that only need to know whether a sign-in exists
+    /// (`nexus.accounts`). Never hand a [`Secret`] it returns to an agent.
+    pub fn secrets(&self) -> &S {
+        &self.secrets
+    }
+
     /// `nexus.request_access`: would this call be allowed? Never runs the tool and never
     /// returns a credential.
     pub fn request_access(&self, req: &ExecuteRequest) -> Decision {

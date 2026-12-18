@@ -1,0 +1,35 @@
+[package]
+name = "nexus-mcp"
+description = "Nexus v1 MCP server (local HTTP) and upstream MCP client, on top of nexus-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nexus-core = { path = "../nexus-core" }
+rmcp = { version = "=3.16.0", default-features = false, features = [
+  "server",
+  "client",
+  "transport-streamable-http-server",
+  "transport-streamable-http-client-reqwest",
+  "reqwest-tls-no-provider",
+] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "signal"] }
+tokio-util = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5"
+getrandom = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "io-util"] }

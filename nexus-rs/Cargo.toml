@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/nexus-core"]
+members = ["crates/nexus-core", "crates/nexus-mcp", "crates/nexus-app"]
 
 [workspace.package]
 version = "0.0.0"
