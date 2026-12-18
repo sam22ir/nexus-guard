@@ -1,6 +1,6 @@
 # Nexus v1: account bucket, rebuilt in Rust
 
-Status: proposed, 2026-12-17. Nothing here is built yet. This plan replaces the project-based model in `CONTEXT.md` for v1 only; `CONTEXT.md` and `docs/DECISIONS.md` stay as they are until this plan is accepted.
+Status: proposed, 2026-12-17. M1 (`nexus-core`) and M2 (`nexus-mcp`, `nexus serve`) are built; the rest is not. This plan replaces the project-based model in `CONTEXT.md` for v1 only; `CONTEXT.md` and `docs/DECISIONS.md` stay as they are until this plan is accepted.
 
 ## What v1 is
 
@@ -24,7 +24,7 @@ The adversary is a coding agent running as the same user, with shell access. v1 
 
 v1 does not promise protection from a same-user process reading the OS keychain directly. Linux (Secret Service) and Windows (Credential Manager) have no per-app access control, so any process of the same user can read the entries. macOS limits access to the Nexus binary only while its code signature stays stable; an unsigned rebuild re-prompts, and "Always allow" opens it up. State this plainly in `SECURITY.md`: the keychain protects against other users and stolen disks, not against a hostile same-user process.
 
-Local access: the server listens on 127.0.0.1 on a random high port chosen at first run (not a fixed 3939), refuses foreign Host headers and any Origin header, and requires a random bearer token that the app writes into each agent's config. This stops browsers and unrelated processes. It does not stop an agent that can read its own config, which is acceptable because that agent is allowed to use Nexus anyway. Before committing, verify that each target agent can send a custom `Authorization` header to an HTTP MCP server (Claude Code, Codex `config.toml`, OpenCode, Cursor, Gemini CLI). An agent that cannot needs another route (for example the token in the URL path) or is dropped from the connect list.
+Local access: the server listens on 127.0.0.1 on a random high port chosen at first run (not a fixed 3939), refuses foreign Host headers and any Origin header, and requires a random bearer token that the app writes into each agent's config. This stops browsers and unrelated processes. It does not stop an agent that can read its own config, which is acceptable because that agent is allowed to use Nexus anyway. Checked in M2: Claude Code, Codex, OpenCode and Gemini CLI can send a custom `Authorization` header to an HTTP MCP server; Cursor is documented to but could not be confirmed from an official source (table under "M2 decisions"). The server reads the token from `Authorization: Bearer` only, never from the URL.
 
 ## Behavior spec
 
@@ -45,7 +45,7 @@ Resolution, all before any provider call:
 
 Decision rules (ported from `mcp/guard-policy.mjs` and `mcp/providers.mjs`, minus the environment axis):
 
-- Native Supabase and GitHub: fixed read allowlists (10 and 19 tools). Everything else blocks. Today Supabase is forwarded with a pinned `project_ref` and `read_only=true`; v1 drops the pin and forwards at account scope, so re-check that the 10-tool allowlist still makes sense there (project tools then take `project_id`).
+- Native Supabase and GitHub: fixed read allowlists (14 and 19 tools). Everything else blocks. Supabase was forwarded with a pinned `project_ref` and `read_only=true`; v1 drops the pin and forwards at account scope (`https://mcp.supabase.com/mcp?read_only=true`), with four account-level read tools added to the old ten so an agent can find a project id (decision and evidence under "M2 decisions"). Most project tools take `project_id`; `get_project` and `get_organization` take `id`.
 - Remote services (24 in `mcp/services.json`): kind comes from the service's tool annotations. No annotations → destructive. `readOnlyHint` true → read. `destructiveHint` false → write. The tool must be in the service's current tool list.
 - Reads allow. Writes allow only when the account's mode is `safe-writes`. Destructive and unannotated tools never run.
 - Account mode replaces both the write grant and production gating: `read-only` (default) or `safe-writes`, set only in the app, stored in the user config folder, never in anything an agent can write.
@@ -69,16 +69,90 @@ nexus-rs/
     nexus-core/         accounts, policy, audit, config dir, keychain, OAuth, GitHub device flow
       data/services.json  the 24-service catalog (a copy of mcp/services.json), bundled with include_str!
     nexus-mcp/          MCP server (HTTP) and upstream MCP client; depends on nexus-core
-    nexus-app/          one binary: `nexus serve` (MCP server) and the iced control panel
+    nexus-app/          one binary, `nexus`: `nexus serve` (MCP server, built in M2) and the iced control panel (M4)
 ```
 
 `services.json` lives inside `nexus-core` (not at the workspace root) so the crate has no path dependency on the repository layout. Other crates read the catalog through `nexus_core::catalog`.
 
 Process model (decided 2026-12-18): the Nexus server runs as a login service, not embedded in the app. One binary with two modes: `nexus serve` runs the MCP server and is registered as a login service, so agents keep working when the control panel is closed. The iced control panel is the second mode of the same binary. The two share state only through the config files, the keychain and the audit file (the server already reads the account mode on every call, so no IPC is needed). Using one binary keeps the macOS keychain access list working for both modes and avoids a tray icon, which on Linux pulls in GTK. Embedding the server in the app was rejected: it is simpler, but closing the window would stop every agent, which fails the "smooth" goal.
 
-**M2 prerequisites.** The account-scope Supabase allowlist needs read tools that let an agent find a `project_id` once the `project_ref` pin is dropped: `list_projects` and `get_project`, and probably `list_organizations`. None of the 10 tools in `SUPABASE_READ_TOOLS` does this, so today `list_projects` blocks. Before adding them, M2 must check their names, annotations and argument names (`project_id` against `projectId`) against the real Supabase MCP tool schemas, and update `SUPABASE_READ_TOOLS` and its test in `nexus-core`.
+**Server stack (decided in M2).** `rmcp` 3.16.0 for the MCP protocol on both sides, `axum` for the HTTP shell, `reqwest` with `rustls` on the `ring` provider. See "M2 decisions".
 
-Evaluate the official Rust MCP SDK (`rmcp`) first. It must support Streamable HTTP as a server, tool annotations, and a client with a Bearer header. If not, hand-roll the small JSON-RPC surface (three tools).
+## M2 decisions (2026-12-18)
+
+### SDK: `rmcp` 3.16.0, hand-written handler
+
+All three requirements hold in `rmcp` 3.16.0 (read in the crate source, not the docs):
+
+| Need | Where it is |
+|---|---|
+| Streamable HTTP as a server | feature `transport-streamable-http-server`: `StreamableHttpService`, a tower service, with `LocalSessionManager` |
+| Tool annotations | `model::ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on `Tool` |
+| HTTP client with a Bearer header | feature `transport-streamable-http-client-reqwest`: `StreamableHttpClientTransportConfig::auth_header` (sent with `bearer_auth`), and `StreamableHttpClientTransport::with_client` to pass our own `reqwest::Client` |
+
+Chosen, with these terms:
+
+- Resolved and pinned: `rmcp = "=3.16.0"` (3.12.1 to 3.16.0 shipped in about two weeks, so no floating version for a security boundary). Features: `server`, `client`, `transport-streamable-http-server`, `transport-streamable-http-client-reqwest`, `reqwest-tls-no-provider`; default features off. MSRV is 1.88, the same as the workspace.
+- TLS is `rustls` on the `ring` provider, installed once at start (`reqwest` 0.13 `rustls-no-provider`). The default `aws-lc-rs` provider is not in the tree, so no build needs NASM or CMake on Windows. `ring`'s default provider is marked deprecated by `rustls` because it lacks post-quantum key exchange; acceptable for now, revisit when `rustls` offers a supported `ring` path.
+- The handler is hand-written (`ServerHandler::list_tools` and `call_tool`), not the `#[tool_router]` macro, so `tools/list` returns exactly the three dotted tools while the underscore and `<service>__<tool>` names stay callable.
+- `nexus-core`'s `Gateway` and `Provider` stay synchronous (no change to M1's tests). The server runs each call with `spawn_blocking`; `UpstreamProvider` runs the async client with `Handle::block_on`, which is allowed on a blocking-pool thread.
+- Each provider call opens a fresh MCP session to the service and closes it, so the tool list is read again on every call (a tool the service stopped offering blocks at once). It costs a handshake per call; session reuse is a possible later optimisation.
+- Redirects are off (`Policy::none()`), the production client is https only, and a tool result has any string equal to the token replaced with `[redacted]`.
+- A 401 from the service, with or without a `WWW-Authenticate` challenge, becomes `block { revoked: true }`. The unchallenged case arrives from `rmcp` as the text `HTTP 401 ...`; a test pins that format so an upgrade that changes it fails loudly.
+- Not relied on: `rmcp`'s own Host and Origin validation. Nexus's guard runs first on every route (it also covers `/healthz` and the 403 bodies the Node server had).
+
+### Local access
+
+- One file, `local-server.json` in the config folder (`0600`, folder `0700`): `{ version, port, token }`. Made at first run: a random free port in 20000 to 31999 (below the OS's dynamic range, so a later start does not collide with an outgoing socket) and a 32-byte random token (64 hex characters). Later runs reuse both. A damaged file is an error and is never overwritten; a taken port is an error that names the fix, never a silent move (agent configs hold the old port).
+- Every route checks, in this order: `Host` (must be present, appear once, and name 127.0.0.1, localhost or [::1], any valid port), any `Origin` header (even empty or `null`), then the bearer token compared in constant time. `GET /healthz` is the one route that needs no token, so the app and the login service can ask whether the server is up; it returns only `{"ok":true,"service":"nexus-http","transport":"streamable-http"}`.
+- A missing or wrong token is `401` with `WWW-Authenticate: Bearer realm="nexus"` and no `resource_metadata`, so agents do not start looking for an OAuth server. The token in the URL is not accepted.
+- The body is capped at 1 MiB. The server listens on 127.0.0.1 only.
+- Agents are told apart in the audit log by the name they send at `initialize` (`clientInfo.name`), kept per MCP session; an agent that sends no name is logged as `unknown agent`. A call that names a session the server does not know (for example after a restart) is refused with a 4xx, and a spec-following client then starts a new session.
+
+### Native Supabase allowlist
+
+Source read: `supabase-community/supabase-mcp` at commit `5dbac220a82bc3c625db19a8da40fbf84d3178ac` (2026-12-17), `packages/mcp-server-supabase/src/tools/account-tools.ts` checked by hand; the rest from a research summary. The live tool list could not be fetched: `POST https://mcp.supabase.com/mcp` answers `401` with an OAuth challenge ("No access token provided"), so a real `tools/list` needs a signed-in account (M3). Treat the evidence as the source at that commit, not a live capture.
+
+Without a `project_ref` the hosted server exposes the account tools: `list_organizations`, `get_organization`, `list_projects`, `get_project`, `get_cost`, `confirm_cost`, `create_project`, `pause_project`, `restore_project`. With `read_only=true` it hides the tools whose `readOnlyHint` is false.
+
+| Tool | Annotations (read-only, destructive) | Argument | In the allowlist |
+|---|---|---|---|
+| `list_organizations` | true, false | none | added |
+| `get_organization` | true, false | `id` | added |
+| `list_projects` | true, false | none | added |
+| `get_project` | true, false | `id` (not `project_id`) | added |
+| `get_cost`, `confirm_cost` | true, false | cost-flow arguments | no: not needed to find a project |
+| `create_project`, `pause_project`, `restore_project` | false, false | `project_id` / create fields | no: writes (note `pause_project` and `restore_project` are annotated non-destructive upstream, so annotations alone would not have stopped them) |
+| `get_publishable_keys` | true, false | `project_id` | no: returns keys; Nexus never hands a credential-like value to an agent |
+| `list_branches`, `get_issues`, `list_storage_buckets` and other read tools | true, false | `project_id` | no: not needed to find a project; add on request |
+
+Decision: `SUPABASE_READ_TOOLS` goes from 10 to 14 with the first four rows. Everything else in the table, and every tool not named, blocks in every mode. Project-level tools keep `project_id` as a pass-through argument; the agent now chooses the project. Not checked in M2: whether Vercel and Neon use `project_id` or `projectId` (the plan asked for it; only Supabase was read).
+
+GitHub: `GITHUB_READ_TOOLS` (19) was not re-verified. The current `github-mcp-server` may have consolidated some `get_*` tools into other names; a stale name fails upstream rather than opening a hole. Check against the live list in M3.
+
+### How each agent sends the Nexus token
+
+Checked 2026-12-18 against the agents' own docs (fetched pages), except where marked. In every row the value written is `Authorization: Bearer <token>` with the token from `local-server.json` and the URL from the same file (`http://127.0.0.1:<port>/mcp`).
+
+| Agent | Config key or command | Source | Notes |
+|---|---|---|---|
+| Claude Code | `claude mcp add --scope user --transport http nexus http://127.0.0.1:PORT/mcp --header "Authorization: Bearer TOKEN"`; in JSON: `"nexus": {"type":"http","url":"...","headers":{"Authorization":"Bearer TOKEN"}}` | https://code.claude.com/docs/en/mcp | Header values may be literal or `${VAR}`. Running the command puts the token on the process command line for a moment; the app should write the config file itself instead. A rejected token does not fall back to OAuth. |
+| Codex CLI | `~/.codex/config.toml`: `[mcp_servers.nexus]` with `url = "http://127.0.0.1:PORT/mcp"` and `http_headers = { "Authorization" = "Bearer TOKEN" }`. Alternative: `bearer_token_env_var = "NAME"` (env only) or `env_http_headers`. | https://developers.openai.com/codex/mcp and `.../codex/config-reference` (both now redirect to learn.chatgpt.com) | `url` is "streamable HTTP". A literal `http_headers` value works without an environment variable, which a login service could not set. |
+| OpenCode | `~/.config/opencode/opencode.json`: `"mcp": {"servers": {"nexus": {"type":"remote","url":"...","oauth":false,"headers":{"Authorization":"Bearer TOKEN"}}}}` | https://opencode.ai/docs/mcp-servers/, and the repo's own working `opencode.json` | `oauth: false` is required or OpenCode tries OAuth against Nexus. Header values accept `{env:NAME}` or a literal. This settles the old `mcp.nexus` vs `mcp.servers.nexus` question: `mcp.servers.nexus`. |
+| Cursor | `~/.cursor/mcp.json`: `{"mcpServers":{"nexus":{"url":"...","headers":{"Authorization":"Bearer TOKEN"}}}}` (`${env:NAME}` also accepted) | NOT CONFIRMED: `cursor.com/docs/mcp` now redirects to another product's docs (Grok Build), so the shape is from search snippets and earlier knowledge | Verify against Cursor's current docs or a real install before M5. Forum reports say headers are read at connection time only. |
+| Gemini CLI | `~/.gemini/settings.json`: `{"mcpServers":{"nexus":{"httpUrl":"...","headers":{"Authorization":"Bearer TOKEN"}}}}` | https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/tools/mcp-server.md | `httpUrl` selects Streamable HTTP; `url` selects SSE, which Nexus does not serve. |
+
+No agent was found that cannot send a header. If one turns up (Cursor is the only open question), the fallback is the token as the first URL path segment, `http://127.0.0.1:PORT/mcp/<token>`. It is not built and should stay a last resort: URLs end up in logs, process lists and crash reports far more often than headers do.
+
+### Rules in this plan that proved wrong or thin
+
+- "Check the Supabase, Vercel and Neon tool schemas for `project_id`": only Supabase was checked, and the answer is mixed (`get_project` and `get_organization` take `id`).
+- "Project tools then take `project_id`": true except for those two.
+- The Supabase allowlist of 10 could not find a project (known from M1); now 14.
+- "Everything refused is refused before any provider call" cannot hold for remote services (their tool kinds come from their own `tools/list`); read it as "before any tool call" (from M1, still true).
+- Installing the agent config through a command (`claude mcp add ... --header`) exposes the token on a command line; write the config file directly.
+- `nexus.execute` is annotated `readOnlyHint: false`, so some clients will ask the user to approve every execute call, reads included. That is a client choice; the alternative (annotating it read-only) would be a false statement.
+- `nexus.request_access` writes an `allow` line to the audit log (the gateway audits every decision) although nothing runs; the log cannot tell a check from a run. Either add a field or stop auditing checks.
 
 ## What moves from today's Rust
 
@@ -128,7 +202,7 @@ Screens:
 
 Add-account flows: browser sign-in with waiting and cancel (24 services), GitHub device code, Supabase pasted publishable key (the only paste flow today).
 
-Agent connect, global only: Claude Code via `claude mcp add --scope user`; Codex by editing `~/.codex/config.toml` (new writer, none exists today); OpenCode by editing `~/.config/opencode/opencode.json` (verify the key is `mcp.nexus.url` versus `mcp.servers.nexus`, the code disagrees with itself); Cursor and Gemini CLI as copyable snippets.
+Agent connect, global only: Claude Code via `claude mcp add --scope user`; Codex by editing `~/.codex/config.toml` (new writer, none exists today); OpenCode by editing `~/.config/opencode/opencode.json` (key is `mcp.servers.nexus`, checked in M2; see the header table); Cursor and Gemini CLI as copyable snippets.
 
 Native needs: lists, secret text input, modal confirms, open browser, clipboard, light/dark, file-free (no folder picker once projects are gone).
 
@@ -138,7 +212,7 @@ Native needs: lists, secret text input, modal confirms, open browser, clipboard,
 |---|---|---|
 | M0 | iced spike | see below |
 | M1 | `nexus-core`: policy, accounts, audit, keychain, config, with ported tests | `cargo test` green on Linux, macOS, Windows |
-| M2 | `nexus-mcp`: server and upstream client | an MCP client lists tools and a fake provider call is allowed or refused per the spec |
+| M2 | `nexus-mcp`: server and upstream client (done, Linux only so far) | an MCP client lists tools and a fake provider call is allowed or refused per the spec |
 | M3 | OAuth, GitHub, Supabase flows end to end | one real account per flow connected and used |
 | M4 | `nexus-app` screens | all v1 flows work without a terminal |
 | M5 | Agent connect, packaging, signing, auto-update | installers for 3 OSes pass a smoke test |
@@ -164,7 +238,7 @@ Not yet checked: typing in the search boxes, the filter buttons, save and remove
 1. Licence. MIT or Apache-2.0 is simplest. Slint's free licence is GPLv3, which would force the app to be GPL.
 2. Existing keychain entries are keyed by project. Plan: no migration; this is alpha, users re-add accounts. Confirm.
 3. Reinstate "limit to one resource" in v1.1 as a per-account scope. 9 existing tests cover the idea.
-4. Is the bearer token plus a random port enough for local access, or should the server use a Unix socket where the agent supports it?
+4. Is the bearer token plus a random port enough for local access, or should the server use a Unix socket where the agent supports it? (M2 built the token and port; the token sits in plain text in each agent's own config file, so it protects against browsers and unrelated processes, not against a reader of that file. A Unix socket would not change that.)
 5. Windows and macOS keychain behaviour with a single signed binary needs a real test before M5.
 6. ~~Daemon (`nexus serve` as a login service) or server embedded in the app.~~ Resolved 2026-12-18: the server runs as a login service (`nexus serve`); the control panel is the second mode of the same binary (see Workspace layout).
 
