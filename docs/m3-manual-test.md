@@ -1,0 +1,114 @@
+# M3 manual test: real sign-in, per flow
+
+The automated tests use fake providers on 127.0.0.1. They cannot show that a real service accepts what Nexus sends. These checks do, one flow at a time. Run them once before M3 is called done, and again whenever sign-in code changes.
+
+Nothing here needs the iced app (M4). A small command-line harness stands in for it: `nexus-rs/crates/nexus-auth/examples/manual_sign_in.rs`. It is a test aid, not part of the product.
+
+## Before you start
+
+- Use throwaway or low-stakes accounts. Sign-in only asks for read scopes, but a bug could still send a token somewhere it should not go.
+- The harness refuses to run unless `NEXUS_CONFIG_DIR` is set, and it keeps credentials in its own keychain service, `com.nexusguard.m3-manual-test`. It does not touch your real Nexus accounts or the `com.nexusguard.app` keychain entries used by `nexus serve`.
+- It prints addresses, account names, expiry times and tool names. It never prints a token, code or verifier. If you ever see one in its output, that is a bug: stop and report it.
+- Linux needs a running secret service (GNOME Keyring or KWallet) for the keychain. macOS and Windows use the system keychain.
+
+```sh
+cd nexus-rs
+export NEXUS_CONFIG_DIR=/tmp/nexus-m3          # empty folder, deleted at the end
+alias m3='cargo run -q -p nexus-auth --example manual_sign_in --'
+m3 list                                          # "No accounts in /tmp/nexus-m3"
+```
+
+Commands: `sign-in <service> <label>`, `device <label>`, `list`, `refresh <service> <label>`, `tools <service> <label>`, `remove <service> <label>`.
+
+## A. Generic MCP OAuth (a remote service)
+
+Pick one service that supports dynamic client registration. Linear (`https://mcp.linear.app/mcp`) and Notion are the usual first tries; any of the 24 in the catalog works.
+
+1. `m3 sign-in linear work`
+2. The harness prints an address and waits. Open it in a browser and approve.
+3. The browser lands on a plain Nexus page ("Nexus received the sign-in. You can close this tab and go back to Nexus."). The page must not show the code or state, and the address bar will show `http://127.0.0.1:<port>/oauth/callback?...`.
+4. The harness prints `Signed in: linear/work (id acc_...)` and a token line: expiry, `refresh token: yes|no`, scope, token endpoint.
+
+Look for:
+
+| What | Good | If not |
+|---|---|---|
+| Sign-in address | starts with the service's own https auth host; has `code_challenge_method=S256`, a `resource=` equal to the service's MCP address, a `state` | A different host, no `S256`, or no `resource` means discovery or the URL builder is wrong |
+| Scope shown | read scopes only (`read`, or the service's read scope) | A write scope was requested: the scope choice in `nexus-auth/src/client.rs` is wrong; remove the account at the provider |
+| Page after approval | Nexus page, status 200 | "This is not the sign-in Nexus is waiting for" or blank: the callback listener or redirect URI is wrong; check the provider accepted `http://127.0.0.1:<port>/oauth/callback` as a redirect |
+| `refresh token: no` | acceptable only if the service never issues one (Nexus then asks you to sign in again at expiry) | If the service documents refresh tokens, `offline_access` was not requested or not granted |
+| Refused with "address" or "host" text | The service's discovery named an auth server on another host. Nexus refuses that on purpose (every endpoint must be on the issuer's host). Record the service and what it returned; this is the design question noted in the plan, not a crash | |
+
+5. Cancel and deadline: run `m3 sign-in linear second`, open nothing, press Ctrl-C. It must stop within a second and report cancelled. Then try the address in a browser: the loopback page must be gone (connection refused).
+6. Strays: run it again, and while it waits open `http://127.0.0.1:<port>/` and `http://127.0.0.1:<port>/oauth/callback?code=x&state=y` in a browser. Both must show an error page ("Not found." and "This is not the sign-in Nexus is waiting for.") and the harness must keep waiting. Then complete the real sign-in.
+7. Replay: after step 4 completes, reload the callback address from the browser history. The connection must be refused.
+
+## B. GitHub device code
+
+Needs the Nexus GitHub App's client id (see `docs/github-app-setup.md`; Device Flow enabled, no client secret).
+
+1. `export NEXUS_GITHUB_CLIENT_ID=<the app's client id>`
+2. `m3 device me`
+3. It prints `https://github.com/login/device` and a code like `ABCD-1234`. Open the address, type the code, approve.
+4. After approving, the harness prints `Signed in: github/me`.
+
+Look for:
+
+| What | Good | If not |
+|---|---|---|
+| Verification address | exactly `https://github.com/login/device` | Anything else is refused by Nexus; if GitHub changed it, update the host check |
+| Poll timing | no "slow down" complaint from GitHub; sign-in completes within a few seconds of approving | Repeated polling errors mean the interval is too short; check `slow_down` handling |
+| Token line | `refresh token: yes`, expiry about 8 hours, token endpoint `https://github.com/login/oauth/access_token` | `refresh token: no`: the app was registered with token expiry turned off. Nexus then cannot renew and will ask to sign in again |
+| Expired code | wait out the code's lifetime (15 minutes) on a second run without approving: it ends with "The code ran out before it was approved" | Hangs forever: expiry is not being enforced |
+| Denied | on a third run press Cancel on GitHub's page: "The sign-in was declined or did not complete" | |
+| Cancel | Ctrl-C during the wait stops within a second | |
+
+## C. Supabase
+
+Supabase uses the same code as A with fixed addresses. The pasted publishable key flow was dropped (see the plan): there is no key to paste.
+
+1. `m3 sign-in supabase personal`
+2. Open the address, pick an organization, approve.
+3. Check the sign-in address host is `api.supabase.com`, the scope is `organizations:read projects:read database:read`, and the `resource` is `https://mcp.supabase.com/mcp`.
+4. `m3 list` must show `refresh token: yes`. If Supabase returns no refresh token, Supabase accounts will not renew and the user signs in again at expiry; write that down.
+
+If the registration step fails (`/platform/oauth/apps/register`), Supabase may have closed or moved dynamic registration. That endpoint and the scope names were copied from the old Tauri app and are the least verified part of this milestone.
+
+## D. Refresh
+
+For each account from A, B and C:
+
+1. `m3 refresh <service> <label>`: it prints `Refreshed and saved.` and a new expiry.
+2. Run `m3 refresh` a second time straight away. With rotating refresh tokens this also succeeds because the saved record was updated; if it fails with "sign in again" the new refresh token was not saved.
+3. `m3 tools <service> <label>` still works after the refresh (the new access token is accepted).
+
+A failure to refresh means one of: the provider rejected the token (`Revoked`, sign in again), the token endpoint was not reachable (`Failed`, retry), or the stored endpoint no longer passes the address check.
+
+Forcing a real expiry (optional): GitHub's access tokens last 8 hours. Leave an account overnight, run `m3 tools github me`, and check it still answers. The harness reads the stored expiry, so it will refresh before using a token that is about to lapse.
+
+## E. Tool lists against the allowlists
+
+These close the two "not verified in M2" items in the plan.
+
+1. `m3 tools github me` lists GitHub's tools and compares them with `GITHUB_READ_TOOLS` (19 names). Every allowlisted name should be offered. Names reported as "NOT offered" are stale: harmless (an unknown name just fails upstream) but fix the list.
+2. `m3 tools supabase personal` does the same for `SUPABASE_READ_TOOLS` (14 names). Also read the full listing: any tool that looks read-only but is missing from the allowlist, or any allowlisted name that actually writes, is a finding.
+3. `m3 tools linear work` (or the service from A): the kinds shown (`read`, `write`, `destructive/unlabelled`) come from the service's own annotations. Check a few against what the tool really does. `destructive/unlabelled` means the service did not say, and Nexus blocks it.
+
+Copy the output of 1 and 2 into `docs/v1-rust-plan.md` under the allowlist notes, with the date.
+
+## F. After
+
+```sh
+m3 remove linear work
+m3 remove github me
+m3 remove supabase personal
+rm -rf /tmp/nexus-m3
+```
+
+Then revoke each app at the provider (GitHub: Settings, Applications, Authorized GitHub Apps; Supabase: Account, Authorized apps; the service's own connected-apps page). `remove` deletes the local keychain entry but cannot revoke at the provider.
+
+## What a passing run proves, and what it does not
+
+Proves: a real provider accepts Nexus's discovery, registration, PKCE exchange and refresh; the loopback page behaves with real browsers; tokens land in the keychain in the shape `nexus serve` reads; allowlists match the live tool lists.
+
+Does not prove: the iced screens (M4); agents calling through `nexus serve` with these accounts (the harness uses its own keychain service, so `nexus serve` will not see them; that check waits for M4's add-account screen); behaviour on macOS and Windows keychains unless you run it there.

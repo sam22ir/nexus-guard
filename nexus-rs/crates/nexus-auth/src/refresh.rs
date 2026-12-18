@@ -18,7 +18,11 @@ impl AuthClient {
     /// Trade the refresh token for new tokens, keeping the same client. A provider that
     /// refuses the grant is [`AuthError::Rejected`] (sign in again); a network or server
     /// failure is some other error and the sign-in may still be good.
-    pub async fn refresh(&self, service: &Service, tokens: &TokenSet) -> Result<TokenSet, AuthError> {
+    pub async fn refresh(
+        &self,
+        service: &Service,
+        tokens: &TokenSet,
+    ) -> Result<TokenSet, AuthError> {
         let refresh_token = tokens.refresh_token().ok_or_else(|| {
             AuthError::NotSupported(
                 "This sign-in cannot be renewed. Connect the service again.".to_string(),
@@ -33,16 +37,22 @@ impl AuthClient {
         if let Some(resource) = &ctx.resource {
             form.push(("resource", resource.clone()));
         }
-        self.token_request(&ctx, form).await.map_err(|failure| match failure {
-            TokenFailure::Rejected => AuthError::Rejected,
-            TokenFailure::Other(e) => e,
-        })
+        self.token_request(&ctx, form)
+            .await
+            .map_err(|failure| match failure {
+                TokenFailure::Rejected => AuthError::Rejected,
+                TokenFailure::Other(e) => e,
+            })
     }
 
     /// The address a stored record will send its refresh token to must still be one Nexus
     /// would have signed in with: GitHub's and Supabase's are fixed; any other must pass the
     /// address policy.
-    fn check_stored_token_endpoint(&self, service: &Service, endpoint: &str) -> Result<(), AuthError> {
+    fn check_stored_token_endpoint(
+        &self,
+        service: &Service,
+        endpoint: &str,
+    ) -> Result<(), AuthError> {
         let fixed = match &service.kind {
             ServiceKind::Native(NativeProvider::Github) => Some(&self.inner.github.token_url),
             ServiceKind::Native(NativeProvider::Supabase) => Some(&self.inner.supabase.token),
@@ -113,7 +123,10 @@ impl CredentialRefresher for TokenRefresher {
             _ => {}
         }
 
-        match self.handle.block_on(self.client.refresh(request.service, &current)) {
+        match self
+            .handle
+            .block_on(self.client.refresh(request.service, &current))
+        {
             Ok(renewed) => {
                 let secret: Secret = renewed.to_secret();
                 match request.secrets.set(request.key, &secret) {

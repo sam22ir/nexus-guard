@@ -553,10 +553,9 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
         let mut credential = credential;
         let tools: Option<Vec<ToolInfo>> = match (&service.kind, credential.as_mut()) {
             (ServiceKind::Remote { .. }, Some((secret, key))) => {
-                let listed =
-                    self.call_with_refresh(service, key, secret, |c| {
-                        self.provider.list_tools(service, c)
-                    });
+                let listed = self.call_with_refresh(service, key, secret, |c| {
+                    self.provider.list_tools(service, c)
+                });
                 match listed {
                     Ok(tools) => Some(tools),
                     Err(CallError::Revoked) => {

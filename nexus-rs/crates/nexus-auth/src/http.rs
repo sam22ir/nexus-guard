@@ -156,7 +156,9 @@ async fn finish(request: reqwest::RequestBuilder) -> Result<Reply, AuthError> {
         ));
     }
     let too_large = || {
-        AuthError::TooLarge("The service sent more data than Nexus reads, so it stopped.".to_string())
+        AuthError::TooLarge(
+            "The service sent more data than Nexus reads, so it stopped.".to_string(),
+        )
     };
     if response
         .content_length()

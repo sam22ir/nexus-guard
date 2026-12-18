@@ -2,11 +2,11 @@
 
 The Rust rebuild of Nexus (v1): a local bucket of services, each with several signed-in accounts. See `docs/v1-rust-plan.md` for the plan. This folder is its own Cargo workspace and does not touch `src-tauri/`, `mcp/` or `src/`.
 
-Status: **M1 (`nexus-core`) and M2 (`nexus-mcp`, `nexus serve`)**.
+Status: **M1 (`nexus-core`), M2 (`nexus-mcp`, `nexus serve`) and M3 (`nexus-auth`, built and tested with fakes; the real-account run is still to do)**.
 
 ```sh
 cd nexus-rs
-cargo test                       # core + mcp; 1 more test needs a real keychain
+cargo test                       # core + mcp + auth; 1 more test needs a real keychain
 cargo test -- --ignored          # the live keychain round trip
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
@@ -38,13 +38,29 @@ cargo run -p nexus-app -- serve  # the MCP server, in the foreground (Ctrl-C to 
 | `server` | The `axum` app: `/healthz`, `/mcp` (Streamable HTTP via `rmcp`), the guard in front of both |
 | `nexus-app` (`nexus serve`) | The binary: config folder, keychain, provider and gateway wired together |
 
+## Built (`crates/nexus-auth`)
+
+| Module | What it does |
+|---|---|
+| `policy` | Which sign-in addresses are acceptable (https, public host, issuer's host, `resource` match); the one place that decides |
+| `http` | The one HTTP client: redirects off, 1 MiB body cap, timeouts, `ring` TLS provider |
+| `discovery`, `exchange`, `client` | MCP OAuth: metadata, dynamic registration, PKCE, authorization link, code exchange; Supabase's fixed endpoints |
+| `callback`, `browser` | The loopback page (one use, ignores strays, never echoes) and the browser sign-in handle with `wait(deadline)` and cancel |
+| `device` | GitHub device code: interval, `slow_down`, expiry, cancel |
+| `tokens`, `refresh` | The stored token record; `TokenRefresher`, the gateway's refresh hook (before expiry, and once on a 401) |
+| `finish` | Saves a finished sign-in as an account plus its keychain entry |
+
+No secret-holding type has `Debug` or `Display`; a compile-time test keeps it that way. Manual real-account checks: `docs/m3-manual-test.md`, with `cargo run -p nexus-auth --example manual_sign_in` (needs `NEXUS_CONFIG_DIR`; it uses its own keychain service).
+
 The SDK choice, the Supabase allowlist evidence and the per-agent header table are in `docs/v1-rust-plan.md`, section "M2 decisions".
 
 ## Not built
 
 - Registering `nexus serve` as a login service (M5). It runs in the foreground only.
 - Reusing an upstream session between calls: each call does its own handshake.
-- OAuth discovery, PKCE, GitHub device flow, Supabase key flow, token refresh (M3). The gateway only maps an auth failure to `block { revoked: true }`.
+- A real sign-in against a real provider: only fakes were used (`docs/m3-manual-test.md` has the steps). The Supabase publishable-key paste flow was dropped on purpose.
+- Revoking a token at the provider when an account is removed.
+- Sharing a refresh between the app and `nexus serve` at the same instant (the lock is per process).
 - The iced app, agent connect and packaging (M4, M5).
 - Loading or saving user-added services (`custom-services.json` has a path but no reader or writer).
 - Per-account resource limits, environments, Guard overrides and the cost axis (out of v1).
@@ -56,6 +72,8 @@ Known limit (for `SECURITY.md`): the account, mode and audit files are in the us
 ## Tests
 
 Tests are in `crates/nexus-core/tests/`. Each test ported from `mcp/*.test.mjs` has a `/// Node:` doc comment naming its source and whether it was kept as is (KEEP), re-keyed from workspace to account (ADAPT) or is new (NEW). The gateway tests run against a fake provider and a spying secret store that share one event log, so they can prove what was contacted, and in which order.
+
+Tests are in `crates/nexus-auth/` (`src/tests.rs` for units, `tests/` for flows against a fake provider on 127.0.0.1: `browser_flow`, `discovery`, `device_flow`, `refresh`, `gateway_refresh`, `finish`; the fake is `tests/common/mod.rs`).
 
 Tests are in `crates/nexus-mcp/tests/`: `e2e.rs` (a JSON-RPC session over HTTP against a fake upstream MCP server and a fake secret store), `http_surface.rs` (the nine `local-origin` behaviours, token, healthz, bad bodies), `local_access.rs` and `upstream.rs`. The shared fakes are in `tests/common/mod.rs`.
 

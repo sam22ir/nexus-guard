@@ -6,7 +6,9 @@ use sha2::{Digest, Sha256};
 
 use crate::client::AuthClient;
 use crate::error::AuthError;
-use crate::tokens::{AuthMethod, TokenContext, TokenFailure, TokenSet, now_secs, parse_token_response};
+use crate::tokens::{
+    AuthMethod, TokenContext, TokenFailure, TokenSet, now_secs, parse_token_response,
+};
 
 /// 32 random bytes as 43 URL-safe characters: a PKCE verifier, or an OAuth `state`.
 pub(crate) fn random_token() -> Result<String, AuthError> {
@@ -37,7 +39,9 @@ impl AuthClient {
         form.push(("client_id", ctx.client_id.clone()));
         let mut basic = None;
         match (ctx.auth_method, &ctx.client_secret) {
-            (AuthMethod::Basic, Some(secret)) => basic = Some((ctx.client_id.as_str(), secret.as_str())),
+            (AuthMethod::Basic, Some(secret)) => {
+                basic = Some((ctx.client_id.as_str(), secret.as_str()))
+            }
             (AuthMethod::Post, Some(secret)) => form.push(("client_secret", secret.clone())),
             _ => {}
         }
@@ -67,11 +71,13 @@ impl AuthClient {
         if let Some(resource) = &ctx.resource {
             form.push(("resource", resource.clone()));
         }
-        self.token_request(ctx, form).await.map_err(|failure| match failure {
-            TokenFailure::Rejected => AuthError::Provider(
-                "The service did not complete the sign-in. Try connecting again.".to_string(),
-            ),
-            TokenFailure::Other(e) => e,
-        })
+        self.token_request(ctx, form)
+            .await
+            .map_err(|failure| match failure {
+                TokenFailure::Rejected => AuthError::Provider(
+                    "The service did not complete the sign-in. Try connecting again.".to_string(),
+                ),
+                TokenFailure::Other(e) => e,
+            })
     }
 }

@@ -225,8 +225,8 @@ pub(crate) fn parse_token_response(
             "The service issued a kind of token Nexus does not use.".to_string(),
         )));
     }
-    let refresh_token = clean_token(value.get("refresh_token"))
-        .or_else(|| ctx.previous_refresh_token.clone());
+    let refresh_token =
+        clean_token(value.get("refresh_token")).or_else(|| ctx.previous_refresh_token.clone());
     let expires_at = value
         .get("expires_in")
         .and_then(lifetime_secs)

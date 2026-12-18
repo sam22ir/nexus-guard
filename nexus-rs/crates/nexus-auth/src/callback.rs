@@ -47,7 +47,9 @@ impl CallbackListener {
                     .to_string(),
             )
         };
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|_| busy())?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|_| busy())?;
         let port = listener.local_addr().map_err(|_| busy())?.port();
         Ok(CallbackListener { listener, port })
     }
@@ -99,8 +101,14 @@ async fn serve(
     let head = timeout(read_timeout, read_head(&mut stream)).await.ok()??;
     let verdict = judge(&head, &state, port);
     let (status, text) = match &verdict {
-        Verdict::Code(_) => (200, "Nexus received the sign-in. You can close this tab and go back to Nexus."),
-        Verdict::ProviderError => (200, "Nexus could not finish the sign-in. You can close this tab and go back to Nexus."),
+        Verdict::Code(_) => (
+            200,
+            "Nexus received the sign-in. You can close this tab and go back to Nexus.",
+        ),
+        Verdict::ProviderError => (
+            200,
+            "Nexus could not finish the sign-in. You can close this tab and go back to Nexus.",
+        ),
         Verdict::WrongState => (400, "This is not the sign-in Nexus is waiting for."),
         Verdict::NotFound => (404, "Not found."),
         Verdict::BadMethod => (405, "Not allowed."),

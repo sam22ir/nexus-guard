@@ -66,9 +66,10 @@ The workspace root is `nexus-rs/` at the top of the repository, self-contained a
 nexus-rs/
   Cargo.toml            workspace
   crates/
-    nexus-core/         accounts, policy, audit, config dir, keychain, OAuth, GitHub device flow
+    nexus-core/         accounts, policy, audit, config dir, keychain, the refresh hook (no network code)
       data/services.json  the 24-service catalog (a copy of mcp/services.json), bundled with include_str!
     nexus-mcp/          MCP server (HTTP) and upstream MCP client; depends on nexus-core
+    nexus-auth/         sign-in: generic MCP OAuth, Supabase, GitHub device flow, token refresh; depends on nexus-core
     nexus-app/          one binary, `nexus`: `nexus serve` (MCP server, built in M2) and the iced control panel (M4)
 ```
 
@@ -150,7 +151,7 @@ No agent was found that cannot send a header. If one turns up (Cursor is the onl
 
 - macOS and Windows CI: the new steps ran on Linux only; the 3-OS matrix has not run on this branch.
 - Cursor's header config (see the table).
-- The GitHub read allowlist (19) was not re-checked against the live `tools/list`; GitHub's and Supabase's live lists need an authenticated session, which M3 provides.
+- The GitHub read allowlist (19) was not re-checked against the live `tools/list`; GitHub's and Supabase's live lists need an authenticated session; `docs/m3-manual-test.md` section E does the comparison (`m3 tools`).
 - Supabase's live `tools/list` (401 without OAuth). The 14-tool allowlist rests on the source at the pinned commit and on the tool annotations there.
 - Vercel and Neon argument names (`project_id` or similar): not checked.
 - A real agent over the wire: Claude Code, Codex, OpenCode and Gemini CLI were not run against `nexus serve`; only the HTTP and JSON-RPC session was (curl and the end-to-end tests).
@@ -162,9 +163,50 @@ No agent was found that cannot send a header. If one turns up (Cursor is the onl
 - The Supabase allowlist of 10 could not find a project (known from M1); now 14.
 - "Everything refused is refused before any provider call" cannot hold for remote services (their tool kinds come from their own `tools/list`); read it as "before any tool call" (from M1, still true).
 - Installing the agent config through a command (`claude mcp add ... --header`) exposes the token on a command line; write the config file directly.
-- `Secret::redact` (nexus-core) treats every string of 8 or more characters inside the stored token JSON as secret. Fields that are not secret (scope, client id, a resource URL) would show as `[redacted]` in a service's result. Fix in M3 when the token shape is final: redact only `access_token` and `refresh_token`.
+- `Secret::redact` (nexus-core) treated every string of 8 or more characters inside the stored token JSON as secret, so scope, client id and a resource URL would show as `[redacted]`. Fixed in M3: it masks `access_token`, `refresh_token` and `client_secret` only (plus the whole value).
 - `nexus.execute` is annotated `readOnlyHint: false`, so some clients will ask the user to approve every execute call, reads included. That is a client choice; the alternative (annotating it read-only) would be a false statement.
 - `nexus.request_access` writes an `allow` line to the audit log (the gateway audits every decision) although nothing runs; the log cannot tell a check from a run. Either add a field or stop auditing checks.
+
+## M3 decisions (2026-12-18)
+
+Built in a new crate, `nexus-auth`, so `nexus-core` keeps no network code. Core only gained the refresh hook (`gateway::CredentialRefresher`), the redact fix, the shared constant-time compare (`secrets::constant_time_eq`) and `AccountStore::check_new` (so an app can reject a taken label before sending the user to a browser).
+
+### What was built
+
+- **Generic MCP OAuth** (`discovery`, `exchange`, `refresh`, `client`): RFC 9728 protected-resource metadata, RFC 8414 server metadata, dynamic client registration (RFC 7591), PKCE S256, `resource` (RFC 8707) on the authorization, exchange and refresh requests. Read scopes only, picked from what the server advertises; `offline_access` is added when it is advertised.
+- **Loopback listener** (`callback`): 127.0.0.1, ephemeral port, path `/oauth/callback`. Anything that is not a `GET` with the right path, a loopback `Host` and the right `state` is answered and ignored, and the wait continues; a stray or half-open connection cannot end it. One use: the port closes on the first valid callback. Fixed response text, `no-store`, `no-referrer`, a CSP; the code and state are never echoed.
+- **GitHub device code** (`device`): the server's interval, +5 s for good on `slow_down` (or the server's larger interval), the code's lifetime, three failed polls in a row end it, cancel at once. The verification address must be on github.com.
+- **Token storage and refresh** (`tokens`, `refresh`, `finish`): one JSON record under `account:<service>:<account_id>` (`access_token`, `refresh_token`, `expires_at`, `token_endpoint`, `client_id`, `auth_method`, `resource`, `scope`), the shape `nexus_mcp::upstream::bearer_token` already reads. `TokenRefresher` implements the gateway hook: refresh when due (120 s margin), refresh once on a 401 and retry once, and a second failure is `block { revoked: true }`. A per-key lock plus a keychain re-read inside it means two calls that hit a 401 together refresh once (the refresh token rotates, so a second use would fail). `invalid_grant` and its relatives are `Revoked`; a network error or a 5xx is `Failed` and is not reported as a revoked sign-in.
+- **Public API for M4**: `AuthClient::begin_sign_in` (link plus handle), `BrowserSignIn::wait(deadline)` and `cancel_handle()`, `begin_device_sign_in` and `DeviceSignIn::wait`, `finish_sign_in(store, catalog, secrets, signed_in, AccountTarget::{New, Existing})`. No UI and no browser launching in the library; the app opens the link.
+
+### Audit findings, and how each was closed
+
+| Finding | Now |
+|---|---|
+| No https or host check on discovered endpoints | Every endpoint (issuer, authorization, token, registration) must be https, a public host, default port, no userinfo or fragment, and on the issuer's host and port. The issuer may be any public host. A stored record's token endpoint is checked again before a refresh. |
+| Redirects followed | Off on every request; a redirect is an error and nothing is sent to its target (tested with a sink server). |
+| `resource` not validated | The advertised resource must equal the service's address (origin plus path prefix). |
+| No body cap | 1 MiB, enforced chunk by chunk, at every step. |
+| No timeouts | Every request has one. |
+| `expires_in` overflow | Saturating; clamped to ten years; negative, non-numeric or missing means "no expiry known". |
+| `state` compared with `==` | Constant time. |
+| `Debug` on token structs | None of the secret-holding types implement `Debug` or `Display`, enforced by a compile-time test that fails if one gains it. Error text is fixed wording and never repeats a provider's own words. |
+| Listener ended by the first request | See above. |
+
+### Supabase and the publishable key (decided)
+
+Supabase goes through the generic code with its fixed addresses (authorization and token on `api.supabase.com`, registration at `/platform/oauth/apps/register`, resource `https://mcp.supabase.com/mcp`) and scopes `organizations:read projects:read database:read`, copied from the old app. It gets a refresh token and renews like every other service. The pasted publishable-key flow is **dropped**: nothing in v1 uses it, `get_publishable_keys` is not on the allowlist, and a key paste is a second credential type to store, refuse to leak and explain. If a later feature needs a project's key, add it then, behind its own policy decision. A stored Supabase or GitHub record whose token endpoint is not the fixed one is refused before a refresh, so a tampered record cannot redirect a refresh token.
+
+### Decisions to look at again
+
+- **Same-host rule.** Endpoints must share the issuer's host and port. A service whose authorization server is on another host is refused with a plain message. This is safe and may be too strict for some of the 24; the manual test records which. Loosening it means an allowlist of host pairs, not dropping the check.
+- **Metadata `issuer`** is checked against the address only when the server sends one.
+- **Cross-process refresh.** The lock is per process. `nexus serve` and the app could refresh the same account at the same moment; with a rotating refresh token one of them then fails and the user signs in again. The keychain re-read narrows the window but does not close it. Acceptable for v1; revisit if it shows up.
+- **`Secret::redact`** masks `access_token`, `refresh_token` and also `client_secret` (a stored record can carry one for a pre-registered app), each only when 8 or more characters, plus the whole value. The plan said only the first two; the third is a deliberate addition.
+
+### Not verified in M3
+
+Everything that needs a real provider: real discovery documents for the 24 services, Supabase's registration endpoint, GitHub's token lifetime and refresh, the live `tools/list` for GitHub and Supabase (the allowlist checks in M2), and a real browser landing on the loopback page. `docs/m3-manual-test.md` has the steps. CI on macOS and Windows has not run on this branch either.
 
 ## What moves from today's Rust
 
@@ -212,7 +254,7 @@ Screens:
 - Settings: theme, config folder, reset.
 - First run: pick agents, add the first account.
 
-Add-account flows: browser sign-in with waiting and cancel (24 services), GitHub device code, Supabase pasted publishable key (the only paste flow today).
+Add-account flows: browser sign-in with waiting and cancel (24 services, and Supabase through the same flow), GitHub device code. There is no paste flow in v1 (Supabase's publishable-key paste was dropped in M3, see "M3 decisions").
 
 Agent connect, global only: Claude Code via `claude mcp add --scope user`; Codex by editing `~/.codex/config.toml` (new writer, none exists today); OpenCode by editing `~/.config/opencode/opencode.json` (key is `mcp.servers.nexus`, checked in M2; see the header table); Cursor and Gemini CLI as copyable snippets.
 
@@ -225,7 +267,7 @@ Native needs: lists, secret text input, modal confirms, open browser, clipboard,
 | M0 | iced spike | see below |
 | M1 | `nexus-core`: policy, accounts, audit, keychain, config, with ported tests | `cargo test` green on Linux, macOS, Windows |
 | M2 | `nexus-mcp`: server and upstream client (done, Linux only so far) | an MCP client lists tools and a fake provider call is allowed or refused per the spec |
-| M3 | OAuth, GitHub, Supabase flows end to end | one real account per flow connected and used |
+| M3 | OAuth, GitHub, Supabase flows end to end (built and tested with fakes; the real-account run is `docs/m3-manual-test.md`) | one real account per flow connected and used |
 | M4 | `nexus-app` screens | all v1 flows work without a terminal |
 | M5 | Agent connect, packaging, signing, auto-update | installers for 3 OSes pass a smoke test |
 | M6 | Open-source prep | licence chosen, local files scrubbed, `SECURITY.md`, CI actions pinned to SHAs |
@@ -265,8 +307,9 @@ Not yet checked: typing in the search boxes, the filter buttons, save and remove
 
 Each milestone runs in a fresh session, so anything not written here is lost. Update this list as items close.
 
-- **M3:** `Secret::redact` masks every string of 8 or more characters in the token JSON; mask only `access_token` and `refresh_token`. Apply the OAuth audit findings: redirects off and https/host checks on every discovered endpoint, `resource` validation, response-body size caps, a loopback listener that ignores stray connections and wrong-path requests, constant-time `state` compare, no `Debug` on token structs, timeouts on every HTTP call, `expires_in` overflow. Put Supabase on the generic token shape so it refreshes.
-- **M3:** live sign-in tests need the user's real accounts and a browser. Build with fakes and mocks, and write the manual test steps; do not sign in as the user.
+- **M3 (closed in code, open in the field):** the redact fix, the OAuth audit findings, Supabase on the generic token shape and the refresh hook are built and tested with fakes (see "M3 decisions"). Still open: run `docs/m3-manual-test.md` with real accounts, one per flow, and record which of the 24 services refuse the same-host rule.
+- **M3 → M4:** the iced app calls `AuthClient::begin_sign_in`, opens the link itself, shows waiting with a cancel button, calls `check_new` before sending the user to a browser, and `finish_sign_in` afterwards. "Sign in again" after a `revoked` block is `AccountTarget::Existing`. The app must build `TokenRefresher` the same way `nexus-app/src/main.rs` does so the app and `nexus serve` share one refresh path. Revoking at the provider on account removal is not built (the plan says "where the provider supports it"); removal deletes the keychain entry only.
+- **M3 → M5:** `NEXUS_GITHUB_CLIENT_ID` must be set (run time or build time) for GitHub to appear; release builds need the repository variable, as in `docs/github-app-setup.md`.
 - **M4:** the iced fixes from the spike (dark-mode contrast of the green and muted text, the Activity operation column wrapping, the disabled Save style), and the interactions the spike did not exercise (typing, filters, toggles, secure-input masking, Tab order, scrolling, HiDPI).
 - **M5:** `claude mcp add --header` puts the bearer token in argv and shell history, so write agent config files directly. Cursor's header support is unconfirmed. `nexus serve` must end up in the single `nexus-app` binary, because the macOS keychain access list depends on one binary. No real agent (Claude Code, Codex, OpenCode, Gemini CLI) has been run against `nexus serve`; that smoke test touches the user's global agent config, so it is left for the user.
 - **M5:** `request_access` writes an "allow" line to the audit log although nothing runs; decide whether to keep it.

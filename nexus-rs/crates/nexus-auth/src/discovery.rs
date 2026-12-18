@@ -51,9 +51,11 @@ pub(crate) fn read_scopes(supported: &[String]) -> Vec<String> {
         .filter(|scope| {
             let reads =
                 is_word(scope, "read") || is_word(scope, "viewer") || is_word(scope, "view");
-            let writes = ["write", "admin", "delete", "manage", "all", "full", "access"]
-                .iter()
-                .any(|bad| is_word(scope, bad));
+            let writes = [
+                "write", "admin", "delete", "manage", "all", "full", "access",
+            ]
+            .iter()
+            .any(|bad| is_word(scope, bad));
             reads && !writes
         })
         .cloned()
@@ -68,7 +70,11 @@ pub(crate) fn read_scopes(supported: &[String]) -> Vec<String> {
 fn strings(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -95,7 +101,8 @@ impl AuthClient {
             ))
         })?;
         let service_url = resource_url(upstream)?;
-        self.policy().check("service address", service_url.as_str())?;
+        self.policy()
+            .check("service address", service_url.as_str())?;
         match &service.kind {
             ServiceKind::Native(NativeProvider::Supabase) => self.supabase_discovery(&service_url),
             ServiceKind::Native(NativeProvider::Github) => Err(AuthError::NotSupported(
@@ -111,7 +118,9 @@ impl AuthClient {
 
     fn supabase_discovery(&self, service_url: &Url) -> Result<Discovery, AuthError> {
         let fixed = &self.inner.supabase;
-        let authorization = self.policy().check("sign-in address", &fixed.authorization)?;
+        let authorization = self
+            .policy()
+            .check("sign-in address", &fixed.authorization)?;
         let token = self.policy().check("token address", &fixed.token)?;
         let registration = self
             .policy()
@@ -189,9 +198,7 @@ impl AuthClient {
             .and_then(|m| m.get("resource"))
             .and_then(Value::as_str)
         {
-            Some(advertised) if resource_matches(service_url, advertised) => {
-                advertised.to_string()
-            }
+            Some(advertised) if resource_matches(service_url, advertised) => advertised.to_string(),
             Some(_) => {
                 return Err(AuthError::Refused(
                     "This service's sign-in information is about a different address than the one you are connecting to, so Nexus stopped."
@@ -222,16 +229,16 @@ impl AuthClient {
         .flatten()
         .collect();
         let (auth_meta, auth_error) = self
-            .first_json(&metadata_urls, |m| m.get("authorization_endpoint").is_some())
+            .first_json(&metadata_urls, |m| {
+                m.get("authorization_endpoint").is_some()
+            })
             .await;
         let Some(meta) = auth_meta else {
-            return Err(auth_error
-                .or(resource_error)
-                .unwrap_or_else(|| {
-                    AuthError::Provider(
-                        "This service does not publish a sign-in setup Nexus can use.".to_string(),
-                    )
-                }));
+            return Err(auth_error.or(resource_error).unwrap_or_else(|| {
+                AuthError::Provider(
+                    "This service does not publish a sign-in setup Nexus can use.".to_string(),
+                )
+            }));
         };
 
         // RFC 8414: the metadata names its own issuer. A different one is not this server.
@@ -253,7 +260,10 @@ impl AuthClient {
             "authorization_endpoint",
             "This service did not publish a sign-in address.",
         )?;
-        let token_raw = text("token_endpoint", "This service did not publish a token address.")?;
+        let token_raw = text(
+            "token_endpoint",
+            "This service did not publish a token address.",
+        )?;
         let registration_raw = text(
             "registration_endpoint",
             "This service does not allow Nexus to register itself, so it needs a registered app first.",
@@ -280,12 +290,15 @@ impl AuthClient {
                     .to_string(),
             ));
         }
-        let auth_method = auth_method_from(&strings(
-            meta.get("token_endpoint_auth_methods_supported"),
-        ))?;
+        let auth_method =
+            auth_method_from(&strings(meta.get("token_endpoint_auth_methods_supported")))?;
         let mut scopes = strings(meta.get("scopes_supported"));
         if scopes.is_empty() {
-            scopes = strings(resource_meta.as_ref().and_then(|m| m.get("scopes_supported")));
+            scopes = strings(
+                resource_meta
+                    .as_ref()
+                    .and_then(|m| m.get("scopes_supported")),
+            );
         }
         Ok(Discovery {
             resource,

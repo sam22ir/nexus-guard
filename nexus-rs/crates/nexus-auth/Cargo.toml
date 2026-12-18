@@ -26,3 +26,4 @@ base64 = "0.23"
 tempfile = "3"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 nexus-mcp = { path = "../nexus-mcp" }
+tokio = { version = "1", features = ["signal"] }

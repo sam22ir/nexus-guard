@@ -27,7 +27,10 @@ struct TokenProvider {
 
 impl Provider for TokenProvider {
     fn list_tools(&self, _: &Service, token: &Secret) -> Result<Vec<ToolInfo>, ProviderError> {
-        self.log.lock().unwrap().push(format!("list:{}", token.expose()));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("list:{}", token.expose()));
         if self.list_accepts.contains(&token.expose()) {
             Ok(vec![ToolInfo::new("list_issues", ToolKind::Read)])
         } else {
@@ -42,7 +45,10 @@ impl Provider for TokenProvider {
         tool: &str,
         _: &Value,
     ) -> Result<Value, ProviderError> {
-        self.log.lock().unwrap().push(format!("call:{}", token.expose()));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("call:{}", token.expose()));
         if self.call_accepts.contains(&token.expose()) {
             Ok(json!({ "ok": tool }))
         } else {
@@ -94,11 +100,7 @@ struct Rig {
     reasons: Arc<Mutex<Vec<RefreshReason>>>,
 }
 
-fn rig(
-    list_accepts: Vec<&'static str>,
-    call_accepts: Vec<&'static str>,
-    script: Script,
-) -> Rig {
+fn rig(list_accepts: Vec<&'static str>, call_accepts: Vec<&'static str>, script: Script) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let paths = ConfigPaths::new(dir.path().join("nexus-guard"));
     let catalog = Catalog::builtin();
@@ -145,7 +147,12 @@ fn request() -> ExecuteRequest {
 }
 
 fn stored(rig: &Rig) -> String {
-    rig.secrets.get(&rig.key).unwrap().unwrap().expose().to_string()
+    rig.secrets
+        .get(&rig.key)
+        .unwrap()
+        .unwrap()
+        .expose()
+        .to_string()
 }
 
 /// A credential that is due is renewed before anything is sent, and the new one is used
@@ -160,7 +167,10 @@ fn a_credential_that_is_due_is_renewed_before_it_is_used() {
             RefreshReason::Rejected => RefreshOutcomeSpec::Unchanged,
         }),
     );
-    assert!(matches!(r.gateway.execute(&request()), Outcome::Executed(_)));
+    assert!(matches!(
+        r.gateway.execute(&request()),
+        Outcome::Executed(_)
+    ));
     assert_eq!(*r.log.lock().unwrap(), ["list:new", "call:new"]);
     assert_eq!(*r.reasons.lock().unwrap(), [RefreshReason::Due]);
     assert_eq!(stored(&r), "new");
@@ -175,7 +185,10 @@ fn a_failed_due_refresh_still_tries_the_old_credential() {
         vec!["old"],
         Box::new(|_, _| RefreshOutcomeSpec::Failed("network".into())),
     );
-    assert!(matches!(r.gateway.execute(&request()), Outcome::Executed(_)));
+    assert!(matches!(
+        r.gateway.execute(&request()),
+        Outcome::Executed(_)
+    ));
     assert_eq!(*r.log.lock().unwrap(), ["list:old", "call:old"]);
 }
 
@@ -190,7 +203,10 @@ fn a_401_on_the_tool_list_refreshes_once_and_retries() {
             RefreshReason::Rejected => RefreshOutcomeSpec::Renewed("new"),
         }),
     );
-    assert!(matches!(r.gateway.execute(&request()), Outcome::Executed(_)));
+    assert!(matches!(
+        r.gateway.execute(&request()),
+        Outcome::Executed(_)
+    ));
     assert_eq!(*r.log.lock().unwrap(), ["list:old", "list:new", "call:new"]);
     assert_eq!(
         *r.reasons.lock().unwrap(),
@@ -210,7 +226,10 @@ fn a_401_on_the_call_refreshes_once_and_retries() {
             RefreshReason::Rejected => RefreshOutcomeSpec::Renewed("new"),
         }),
     );
-    assert!(matches!(r.gateway.execute(&request()), Outcome::Executed(_)));
+    assert!(matches!(
+        r.gateway.execute(&request()),
+        Outcome::Executed(_)
+    ));
     assert_eq!(*r.log.lock().unwrap(), ["list:old", "call:old", "call:new"]);
 }
 
@@ -244,7 +263,10 @@ fn a_second_401_is_a_revoked_block_and_does_not_refresh_again() {
 /// A refresh token the provider refuses, or a credential that cannot be renewed, is revoked.
 #[test]
 fn a_refused_or_unrenewable_credential_is_a_revoked_block() {
-    for answer in [|| RefreshOutcomeSpec::Revoked, || RefreshOutcomeSpec::Unchanged] {
+    for answer in [
+        || RefreshOutcomeSpec::Revoked,
+        || RefreshOutcomeSpec::Unchanged,
+    ] {
         let r = rig(vec![], vec![], Box::new(move |_, _| answer()));
         match r.gateway.execute(&request()) {
             Outcome::Blocked(block) => assert!(block.revoked),
@@ -272,7 +294,10 @@ fn a_refresh_that_could_not_run_is_a_failure_not_a_revoked_block() {
     match r.gateway.execute(&request()) {
         Outcome::Failed(text) => {
             assert!(text.contains("Try again"), "{text}");
-            assert!(text.contains("[redacted]"), "the credential was removed: {text}");
+            assert!(
+                text.contains("[redacted]"),
+                "the credential was removed: {text}"
+            );
             assert!(!text.contains("with old"), "{text}");
         }
         other => panic!("expected a failure, got {other:?}"),

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use nexus_core::catalog::Service;
 
-use crate::cancel::CancelHandle;
 use crate::callback::{CallbackListener, CallbackResult};
+use crate::cancel::CancelHandle;
 use crate::client::AuthClient;
 use crate::discovery::authorization_url;
 use crate::error::AuthError;

@@ -87,10 +87,7 @@ fn redact_masks_the_secret_fields_of_the_token_json() {
     let secret = Secret::new(TOKEN_JSON);
     let text = "echo at-live-0123456789 and rt-live-9876543210 and cs-live-abcdef1234 done";
     let clean = secret.redact(text);
-    assert_eq!(
-        clean,
-        "echo [redacted] and [redacted] and [redacted] done"
-    );
+    assert_eq!(clean, "echo [redacted] and [redacted] and [redacted] done");
 }
 
 /// Node: NEW. The old rule masked every string of 8 or more characters, so a service's
@@ -105,15 +102,18 @@ fn redact_leaves_the_fields_that_are_not_secret() {
 #[test]
 fn redact_masks_the_whole_stored_value_and_a_bare_token() {
     let secret = Secret::new(TOKEN_JSON);
-    assert_eq!(secret.redact(&format!("raw: {TOKEN_JSON}")), "raw: [redacted]");
-    let bare = Secret::new("ghp_bareTokenValue1234");
     assert_eq!(
-        bare.redact("x ghp_bareTokenValue1234 y"),
-        "x [redacted] y"
+        secret.redact(&format!("raw: {TOKEN_JSON}")),
+        "raw: [redacted]"
     );
+    let bare = Secret::new("ghp_bareTokenValue1234");
+    assert_eq!(bare.redact("x ghp_bareTokenValue1234 y"), "x [redacted] y");
     // A bare value that is not a JSON object has no fields to pick out.
     let array = Secret::new(r#"["at-live-0123456789"]"#);
-    assert_eq!(array.redact("keep at-live-0123456789"), "keep at-live-0123456789");
+    assert_eq!(
+        array.redact("keep at-live-0123456789"),
+        "keep at-live-0123456789"
+    );
 }
 
 #[test]
