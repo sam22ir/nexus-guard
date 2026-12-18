@@ -260,3 +260,15 @@ Not yet checked: typing in the search boxes, the filter buttons, save and remove
 - iced and egui have weaker screen-reader support than a webview. Track it and revisit.
 - `rmcp` or any MCP crate may lag the MCP spec; the surface we need is small enough to hand-roll.
 - Each of the 24 remote services signs in differently; budget time per service, and treat services outside `services.json` as display-only until added.
+
+## Open items carried forward
+
+Each milestone runs in a fresh session, so anything not written here is lost. Update this list as items close.
+
+- **M3:** `Secret::redact` masks every string of 8 or more characters in the token JSON; mask only `access_token` and `refresh_token`. Apply the OAuth audit findings: redirects off and https/host checks on every discovered endpoint, `resource` validation, response-body size caps, a loopback listener that ignores stray connections and wrong-path requests, constant-time `state` compare, no `Debug` on token structs, timeouts on every HTTP call, `expires_in` overflow. Put Supabase on the generic token shape so it refreshes.
+- **M3:** live sign-in tests need the user's real accounts and a browser. Build with fakes and mocks, and write the manual test steps; do not sign in as the user.
+- **M4:** the iced fixes from the spike (dark-mode contrast of the green and muted text, the Activity operation column wrapping, the disabled Save style), and the interactions the spike did not exercise (typing, filters, toggles, secure-input masking, Tab order, scrolling, HiDPI).
+- **M5:** `claude mcp add --header` puts the bearer token in argv and shell history, so write agent config files directly. Cursor's header support is unconfirmed. `nexus serve` must end up in the single `nexus-app` binary, because the macOS keychain access list depends on one binary. No real agent (Claude Code, Codex, OpenCode, Gemini CLI) has been run against `nexus serve`; that smoke test touches the user's global agent config, so it is left for the user.
+- **M5:** `request_access` writes an "allow" line to the audit log although nothing runs; decide whether to keep it.
+- **M6:** `SECURITY.md` records that Nexus trusts an upstream service's tool annotations as an accepted risk, and that the keychain does not protect against a hostile process of the same user on Linux and Windows.
+- **Anytime:** a remote `execute` opens two upstream sessions per call; reuse them if it shows up in practice.
