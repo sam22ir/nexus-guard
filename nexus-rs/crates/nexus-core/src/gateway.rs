@@ -227,6 +227,60 @@ pub trait Provider: Send + Sync {
     ) -> Result<Value, ProviderError>;
 }
 
+/// Why the gateway is asking for a refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshReason {
+    /// About to use the credential: renew it only if it is close to expiring.
+    Due,
+    /// The provider answered 401 to this credential: renew it now.
+    Rejected,
+}
+
+/// What a refresh found.
+#[derive(Debug)]
+pub enum RefreshOutcome {
+    /// Nothing to do: not due, or this credential cannot be renewed (no refresh token, or
+    /// not a token record at all, such as a bare key).
+    Unchanged,
+    /// A new credential. It is already saved in the keychain under the same key.
+    Renewed(Secret),
+    /// The provider refused the refresh token itself (for example `invalid_grant`): the
+    /// user has to sign in again.
+    Revoked,
+    /// The refresh could not be done now (network down, provider error). The sign-in may
+    /// still be good. The text never contains a credential.
+    Failed(String),
+}
+
+/// What a refresher needs to renew one account's credential.
+pub struct RefreshRequest<'a> {
+    pub service: &'a Service,
+    /// The keychain key the credential is stored under.
+    pub key: &'a str,
+    pub secrets: &'a dyn SecretStore,
+    /// The credential the gateway holds now.
+    pub current: &'a Secret,
+    pub reason: RefreshReason,
+}
+
+/// Renews credentials. The real one is `nexus-auth`'s `TokenRefresher`.
+///
+/// An implementation must serialise refreshes of the same key and, inside that lock, read
+/// the keychain again: if the stored credential is no longer `current`, another call has
+/// already renewed it, so return that one instead of using a refresh token twice (a
+/// rotating provider would answer the second use with `invalid_grant`). It must save a
+/// renewed credential before it returns [`RefreshOutcome::Renewed`].
+pub trait CredentialRefresher: Send + Sync {
+    fn refresh(&self, request: &RefreshRequest<'_>) -> RefreshOutcome;
+}
+
+/// A provider call that did not succeed, after the refresh attempt.
+enum CallError {
+    /// The provider still rejects the sign-in (or it cannot be renewed): sign in again.
+    Revoked,
+    Failed(String),
+}
+
 /// The result of `execute`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -244,7 +298,8 @@ enum Stop {
 
 struct Cleared {
     service: Service,
-    credential: Option<Secret>,
+    /// The credential to use, renewed if it had to be, and the keychain key it lives under.
+    credential: Option<(Secret, String)>,
     decision: Decision,
 }
 
@@ -254,6 +309,7 @@ pub struct Gateway<S: SecretStore, P: Provider> {
     secrets: S,
     provider: P,
     audit: AuditLog,
+    refresher: Option<Box<dyn CredentialRefresher>>,
 }
 
 impl<S: SecretStore, P: Provider> fmt::Debug for Gateway<S, P> {
@@ -271,7 +327,15 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
             secrets,
             provider,
             audit,
+            refresher: None,
         }
+    }
+
+    /// Renew credentials before they expire, and once when a provider answers 401. Without
+    /// one, a 401 is a block with `revoked: true` straight away.
+    pub fn with_refresher(mut self, refresher: impl CredentialRefresher + 'static) -> Self {
+        self.refresher = Some(Box::new(refresher));
+        self
     }
 
     pub fn with_audit_cap(mut self, max_bytes: u64) -> Self {
@@ -314,7 +378,7 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
             Err(Stop::Block(block, _)) => return Outcome::Blocked(block),
             Err(Stop::Failed(message)) => return Outcome::Failed(message),
         };
-        let Some(credential) = cleared.credential else {
+        let Some((mut credential, key)) = cleared.credential else {
             return Outcome::Blocked(Block::new(
                 "This account is not signed in. Ask the user to sign in to it in Nexus.",
             ));
@@ -322,18 +386,81 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
         // The account is named once, at the top level. Drop a (matching) `account` from
         // the arguments so the user's Nexus label is not forwarded to the provider.
         let arguments = without_account(&req.arguments);
-        match self
-            .provider
-            .call_tool(&cleared.service, &credential, &req.operation, &arguments)
-        {
+        let result = self.call_with_refresh(&cleared.service, &key, &mut credential, |c| {
+            self.provider
+                .call_tool(&cleared.service, c, &req.operation, &arguments)
+        });
+        match result {
             Ok(result) => Outcome::Executed(result),
-            Err(ProviderError::Unauthorized) => Outcome::Blocked(Block {
+            Err(CallError::Revoked) => Outcome::Blocked(Block {
                 reason: sign_in_again(&cleared.service),
                 revoked: true,
             }),
-            Err(ProviderError::Failed(message)) => {
+            Err(CallError::Failed(message)) => {
                 Outcome::Failed(credential.redact(&tidy(&message, 500)))
             }
+        }
+    }
+
+    /// Run `op`; on a 401, renew the credential once and run it once more. A second 401,
+    /// or a refresh token the provider refuses, is [`CallError::Revoked`]. A refresh that
+    /// could not be done (network, provider error) is a failure, not a revoked sign-in.
+    fn call_with_refresh<T>(
+        &self,
+        service: &Service,
+        key: &str,
+        credential: &mut Secret,
+        op: impl Fn(&Secret) -> Result<T, ProviderError>,
+    ) -> Result<T, CallError> {
+        match op(credential) {
+            Ok(value) => return Ok(value),
+            Err(ProviderError::Failed(message)) => return Err(CallError::Failed(message)),
+            Err(ProviderError::Unauthorized) => {}
+        }
+        let Some(refresher) = &self.refresher else {
+            return Err(CallError::Revoked);
+        };
+        let outcome = refresher.refresh(&RefreshRequest {
+            service,
+            key,
+            secrets: &self.secrets,
+            current: credential,
+            reason: RefreshReason::Rejected,
+        });
+        match outcome {
+            RefreshOutcome::Renewed(renewed) => *credential = renewed,
+            RefreshOutcome::Unchanged | RefreshOutcome::Revoked => return Err(CallError::Revoked),
+            RefreshOutcome::Failed(message) => {
+                return Err(CallError::Failed(format!(
+                    "{} did not accept the saved sign-in, and Nexus could not renew it just now ({message}). Try again in a moment.",
+                    service.name
+                )));
+            }
+        }
+        match op(credential) {
+            Ok(value) => Ok(value),
+            Err(ProviderError::Unauthorized) => Err(CallError::Revoked),
+            Err(ProviderError::Failed(message)) => Err(CallError::Failed(message)),
+        }
+    }
+
+    /// Renew a credential that is close to expiring, before it is used. Never fails the
+    /// call: if the refresh cannot be done the old credential is tried, and a 401 then
+    /// takes the refresh-on-rejection path.
+    fn renew_if_due(&self, service: &Service, key: &str, credential: Secret) -> Secret {
+        let Some(refresher) = &self.refresher else {
+            return credential;
+        };
+        let outcome = refresher.refresh(&RefreshRequest {
+            service,
+            key,
+            secrets: &self.secrets,
+            current: &credential,
+            reason: RefreshReason::Due,
+        });
+        match outcome {
+            RefreshOutcome::Renewed(renewed) => renewed,
+            _ => credential,
         }
     }
 
@@ -396,9 +523,13 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
             ServiceKind::Native(_) => true,
             ServiceKind::Remote { .. } => true,
         };
-        let credential = if needs_credential {
-            match self.secrets.get(&secret_key(&account.service, &account.id)) {
-                Ok(Some(credential)) => Some(credential),
+        let credential: Option<(Secret, String)> = if needs_credential {
+            let key = secret_key(&account.service, &account.id);
+            match self.secrets.get(&key) {
+                Ok(Some(credential)) => {
+                    let credential = self.renew_if_due(service, &key, credential);
+                    Some((credential, key))
+                }
                 Ok(None) => {
                     let reason = format!(
                         "Account '{}' is not signed in. Ask the user to sign in to it in Nexus.",
@@ -419,19 +550,24 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
             None
         };
 
-        let tools: Option<Vec<ToolInfo>> = match (&service.kind, &credential) {
-            (ServiceKind::Remote { .. }, Some(credential)) => {
-                match self.provider.list_tools(service, credential) {
+        let mut credential = credential;
+        let tools: Option<Vec<ToolInfo>> = match (&service.kind, credential.as_mut()) {
+            (ServiceKind::Remote { .. }, Some((secret, key))) => {
+                let listed =
+                    self.call_with_refresh(service, key, secret, |c| {
+                        self.provider.list_tools(service, c)
+                    });
+                match listed {
                     Ok(tools) => Some(tools),
-                    Err(ProviderError::Unauthorized) => {
+                    Err(CallError::Revoked) => {
                         let block = Block {
                             reason: sign_in_again(service),
                             revoked: true,
                         };
                         return Err(self.refuse(req, label, block, OpClass::Unknown));
                     }
-                    Err(ProviderError::Failed(message)) => {
-                        let message = credential.redact(&tidy(&message, 500));
+                    Err(CallError::Failed(message)) => {
+                        let message = secret.redact(&tidy(&message, 500));
                         let _ = self.record(
                             req,
                             label,

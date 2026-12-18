@@ -1128,9 +1128,30 @@ dependencies = [
 name = "nexus-app"
 version = "0.0.0"
 dependencies = [
+ "nexus-auth",
  "nexus-core",
  "nexus-mcp",
  "tokio",
+]
+
+[[package]]
+name = "nexus-auth"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64",
+ "getrandom 0.4.4",
+ "nexus-core",
+ "nexus-mcp",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "url",
 ]
 
 [[package]]

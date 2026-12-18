@@ -15,5 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 nexus-core = { path = "../nexus-core" }
+nexus-auth = { path = "../nexus-auth" }
 nexus-mcp = { path = "../nexus-mcp" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal"] }

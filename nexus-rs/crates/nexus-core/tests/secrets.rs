@@ -76,3 +76,63 @@ fn the_os_keychain_round_trips() {
     assert!(store.get(&key).unwrap().is_none());
     store.delete(&key).unwrap();
 }
+
+// ---- redaction (M3: only the secret fields of the token JSON) ----------------------
+
+const TOKEN_JSON: &str = r#"{"access_token":"at-live-0123456789","refresh_token":"rt-live-9876543210","expires_at":1760000000,"token_endpoint":"https://auth.example.com/oauth/token","client_id":"client-abc-12345678","client_secret":"cs-live-abcdef1234","auth_method":"post","resource":"https://mcp.example.com/mcp","scope":"read offline_access"}"#;
+
+/// Node: NEW (plan: "redact only `access_token` and `refresh_token`").
+#[test]
+fn redact_masks_the_secret_fields_of_the_token_json() {
+    let secret = Secret::new(TOKEN_JSON);
+    let text = "echo at-live-0123456789 and rt-live-9876543210 and cs-live-abcdef1234 done";
+    let clean = secret.redact(text);
+    assert_eq!(
+        clean,
+        "echo [redacted] and [redacted] and [redacted] done"
+    );
+}
+
+/// Node: NEW. The old rule masked every string of 8 or more characters, so a service's
+/// result that mentioned the scope, a client id or the resource showed `[redacted]`.
+#[test]
+fn redact_leaves_the_fields_that_are_not_secret() {
+    let secret = Secret::new(TOKEN_JSON);
+    let text = "scope read offline_access, client client-abc-12345678, resource https://mcp.example.com/mcp, token endpoint https://auth.example.com/oauth/token, auth_method post";
+    assert_eq!(secret.redact(text), text);
+}
+
+#[test]
+fn redact_masks_the_whole_stored_value_and_a_bare_token() {
+    let secret = Secret::new(TOKEN_JSON);
+    assert_eq!(secret.redact(&format!("raw: {TOKEN_JSON}")), "raw: [redacted]");
+    let bare = Secret::new("ghp_bareTokenValue1234");
+    assert_eq!(
+        bare.redact("x ghp_bareTokenValue1234 y"),
+        "x [redacted] y"
+    );
+    // A bare value that is not a JSON object has no fields to pick out.
+    let array = Secret::new(r#"["at-live-0123456789"]"#);
+    assert_eq!(array.redact("keep at-live-0123456789"), "keep at-live-0123456789");
+}
+
+#[test]
+fn redact_skips_secret_fields_too_short_to_mask_safely_and_missing_ones() {
+    let short = Secret::new(r#"{"access_token":"abc","scope":"read"}"#);
+    assert_eq!(short.redact("abc read"), "abc read");
+    let none = Secret::new(r#"{"scope":"read-only-scope"}"#);
+    assert_eq!(none.redact("read-only-scope"), "read-only-scope");
+    let empty = Secret::new(r#"{"access_token":""}"#);
+    assert_eq!(empty.redact("anything"), "anything");
+}
+
+/// Node: NEW. Constant-time compare is one shared function.
+#[test]
+fn constant_time_eq_compares_whole_values() {
+    use nexus_core::secrets::constant_time_eq;
+    assert!(constant_time_eq(b"state-123", b"state-123"));
+    assert!(!constant_time_eq(b"state-123", b"state-124"));
+    assert!(!constant_time_eq(b"state-123", b"state-1234"));
+    assert!(!constant_time_eq(b"", b"x"));
+    assert!(constant_time_eq(b"", b""));
+}
