@@ -136,10 +136,9 @@ pub fn call<S: SecretStore, P: Provider>(
                     &serde_json::to_value(gateway.request_access(&request)).unwrap_or(Value::Null),
                     false,
                 ),
-                Err(block) => json_result(
-                    &json!({"decision": "block", "reason": block.reason}),
-                    false,
-                ),
+                Err(block) => {
+                    json_result(&json!({"decision": "block", "reason": block.reason}), false)
+                }
             }
         }
         Target::Execute => {
@@ -258,13 +257,20 @@ fn accounts_reply<S: SecretStore, P: Provider>(
         })
         .collect();
 
-    let with_accounts: BTreeSet<&str> = store.accounts().iter().map(|a| a.service.as_str()).collect();
+    let with_accounts: BTreeSet<&str> = store
+        .accounts()
+        .iter()
+        .map(|a| a.service.as_str())
+        .collect();
     let mut reply = Map::new();
     reply.insert("accounts".into(), Value::Array(accounts));
     match &only {
         Some(id) => {
             if !with_accounts.contains(id.as_str()) {
-                let name = catalog.get(id).map(|s| s.name.clone()).unwrap_or_else(|| id.clone());
+                let name = catalog
+                    .get(id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| id.clone());
                 reply.insert(
                     "message".into(),
                     json!(format!(

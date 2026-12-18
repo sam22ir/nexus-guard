@@ -28,10 +28,14 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            nexus-rs
 
       - name: Linux system libraries
         if: startsWith(matrix.os, 'ubuntu')
@@ -52,3 +56,10 @@ jobs:
       - run: node scripts/smoke-server.mjs
 
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # The Rust rebuild (nexus-rs) is its own workspace and is checked on all three systems.
+      - run: cargo fmt --manifest-path nexus-rs/Cargo.toml --all --check
+
+      - run: cargo clippy --manifest-path nexus-rs/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - run: cargo test --manifest-path nexus-rs/Cargo.toml

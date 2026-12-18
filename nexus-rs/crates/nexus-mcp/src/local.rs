@@ -25,7 +25,11 @@ const ALLOWED_HOSTNAMES: &[&str] = &["127.0.0.1", "localhost", "[::1]"];
 /// brackets; `None` when the value is not a plain host.
 fn hostname_of(raw: &str) -> Option<String> {
     let value = raw.trim().to_lowercase();
-    let port_ok = |port: &str| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    let port_ok = |port: &str| {
+        (1..=5).contains(&port.len())
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok()
+    };
     if let Some(rest) = value.strip_prefix('[') {
         let (inside, after) = rest.split_once(']')?;
         if inside.is_empty() || inside.contains('[') {
@@ -115,7 +119,9 @@ pub enum AccessError {
 impl fmt::Display for AccessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AccessError::Io(e) => write!(f, "Nexus could not read or write its server settings: {e}"),
+            AccessError::Io(e) => {
+                write!(f, "Nexus could not read or write its server settings: {e}")
+            }
             AccessError::Damaged(why) => write!(
                 f,
                 "Nexus's server settings file is damaged ({why}). Delete local-server.json in the Nexus folder to make a new one, then reconnect your agents."
@@ -152,7 +158,11 @@ pub struct LocalAccess {
 
 impl fmt::Debug for LocalAccess {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "LocalAccess {{ port: {}, token: [redacted] }}", self.port)
+        write!(
+            f,
+            "LocalAccess {{ port: {}, token: [redacted] }}",
+            self.port
+        )
     }
 }
 

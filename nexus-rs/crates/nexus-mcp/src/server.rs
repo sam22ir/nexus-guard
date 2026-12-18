@@ -203,4 +203,3 @@ pub async fn serve<S: SecretStore + 'static, P: Provider + 'static>(
         .with_graceful_shutdown(shutdown)
         .await
 }
-

@@ -25,8 +25,11 @@ use nexus_core::secrets::Secret;
 use reqwest::redirect::Policy;
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
+use rmcp::service::ClientInitializeError;
 use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::streamable_http_client::{StreamableHttpClientTransportConfig, StreamableHttpError};
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClientTransportConfig, StreamableHttpError,
+};
 use serde_json::Value;
 use tokio::runtime::Handle;
 
@@ -143,7 +146,10 @@ impl UpstreamProvider {
             return Ok(url.clone());
         }
         service.upstream_url().map(str::to_string).ok_or_else(|| {
-            ProviderError::Failed(format!("{} has no address Nexus can contact.", service.name))
+            ProviderError::Failed(format!(
+                "{} has no address Nexus can contact.",
+                service.name
+            ))
         })
     }
 
@@ -158,7 +164,12 @@ impl UpstreamProvider {
     ) -> Result<T, ProviderError>
     where
         F: FnOnce(rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>) -> Fut,
-        Fut: Future<Output = (rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>, Result<T, ProviderError>)>,
+        Fut: Future<
+            Output = (
+                rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
+                Result<T, ProviderError>,
+            ),
+        >,
     {
         let url = self.address(service)?;
         let token = bearer_token(credential)?;
@@ -187,7 +198,9 @@ impl UpstreamProvider {
             }
         });
         outcome.map_err(|e| match e {
-            ProviderError::Failed(message) => ProviderError::Failed(credential.redact(&tidy(&message, 500))),
+            ProviderError::Failed(message) => {
+                ProviderError::Failed(credential.redact(&tidy(&message, 500)))
+            }
             other => other,
         })
     }
@@ -228,42 +241,88 @@ impl Provider for UpstreamProvider {
         let name = tool.to_string();
         let arguments = arguments.as_object().cloned();
         let secret = credential.clone();
-        self.session(service, credential, CALL_TIMEOUT, move |running| async move {
-            let mut params = CallToolRequestParams::new(name);
-            if let Some(arguments) = arguments {
-                params = params.with_arguments(arguments);
-            }
-            let result = running
-                .call_tool(params)
-                .await
-                .map_err(|e| classify(&e))
-                .and_then(|result| {
-                    let text = serde_json::to_vec(&result)
-                        .map_err(|_| ProviderError::Failed("The service sent a result Nexus could not read.".into()))?;
-                    if text.len() > MAX_RESULT_BYTES {
-                        return Err(ProviderError::Failed("The service's result was too large.".into()));
-                    }
-                    let mut value: Value = serde_json::from_slice(&text)
-                        .map_err(|_| ProviderError::Failed("The service sent a result Nexus could not read.".into()))?;
-                    redact_value(&secret, &mut value);
-                    Ok(value)
-                });
-            (running, result)
-        })
+        self.session(
+            service,
+            credential,
+            CALL_TIMEOUT,
+            move |running| async move {
+                let mut params = CallToolRequestParams::new(name);
+                if let Some(arguments) = arguments {
+                    params = params.with_arguments(arguments);
+                }
+                let result = running
+                    .call_tool(params)
+                    .await
+                    .map_err(|e| classify(&e))
+                    .and_then(|result| {
+                        let text = serde_json::to_vec(&result).map_err(|_| {
+                            ProviderError::Failed(
+                                "The service sent a result Nexus could not read.".into(),
+                            )
+                        })?;
+                        if text.len() > MAX_RESULT_BYTES {
+                            return Err(ProviderError::Failed(
+                                "The service's result was too large.".into(),
+                            ));
+                        }
+                        let mut value: Value = serde_json::from_slice(&text).map_err(|_| {
+                            ProviderError::Failed(
+                                "The service sent a result Nexus could not read.".into(),
+                            )
+                        })?;
+                        redact_value(&secret, &mut value);
+                        Ok(value)
+                    });
+                (running, result)
+            },
+        )
     }
 }
 
 /// Turn a client error into a provider error. A 401 from the service means it rejected the
 /// stored sign-in; everything else is a failure with a short, plain message.
 fn classify<E: StdError + Display + 'static>(error: &E) -> ProviderError {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
+    let error: &(dyn StdError + 'static) = error;
+    if rejected_sign_in(error) {
+        ProviderError::Unauthorized
+    } else {
+        ProviderError::Failed(format!("The service did not accept the request: {error}"))
+    }
+}
+
+fn rejected_sign_in(error: &(dyn StdError + 'static)) -> bool {
+    let mut current = Some(error);
     while let Some(e) = current {
-        if let Some(http) = e.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            if matches!(http, StreamableHttpError::AuthRequired(_)) {
-                return ProviderError::Unauthorized;
-            }
+        if let Some(http) = e.downcast_ref::<StreamableHttpError<reqwest::Error>>()
+            && http_status_of(http) == Some(401)
+        {
+            return true;
+        }
+        // `initialize` failures keep their transport error in a field that is not a
+        // `source()`, so look inside it by hand.
+        if let Some(ClientInitializeError::TransportError { error, .. }) =
+            e.downcast_ref::<ClientInitializeError>()
+            && rejected_sign_in(error.error.as_ref())
+        {
+            return true;
         }
         current = e.source();
     }
-    ProviderError::Failed(format!("The service did not accept the request: {error}"))
+    false
+}
+
+/// The HTTP status behind a transport error, when it has one.
+fn http_status_of(error: &StreamableHttpError<reqwest::Error>) -> Option<u16> {
+    match error {
+        StreamableHttpError::AuthRequired(_) => Some(401),
+        StreamableHttpError::Client(e) => e.status().map(|s| s.as_u16()),
+        // A 401 with no `WWW-Authenticate` challenge arrives as text. A test pins this format,
+        // so an `rmcp` upgrade that changes it fails loudly instead of losing `revoked`.
+        StreamableHttpError::UnexpectedServerResponse(message)
+            if message.starts_with("HTTP 401") =>
+        {
+            Some(401)
+        }
+        _ => None,
+    }
 }

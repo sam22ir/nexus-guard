@@ -53,6 +53,8 @@ pub struct UpstreamState {
     pub echo_token: AtomicBool,
     /// Answer every POST with a redirect to this address.
     pub redirect_to: Mutex<Option<String>>,
+    /// Answer every POST with a 500 whose body contains the bearer token.
+    pub server_error: AtomicBool,
     /// Hand out `Mcp-Session-Id`.
     pub sessions: AtomicBool,
     pub session_counter: AtomicUsize,
@@ -108,6 +110,7 @@ impl Upstream {
             challenge: AtomicBool::new(true),
             echo_token: AtomicBool::new(false),
             redirect_to: Mutex::new(None),
+            server_error: AtomicBool::new(false),
             sessions: AtomicBool::new(true),
             session_counter: AtomicUsize::new(0),
         });
@@ -132,7 +135,10 @@ impl Upstream {
 
     /// Every `tools/call` that reached the upstream.
     pub fn tool_calls(&self) -> Vec<Logged> {
-        self.log().into_iter().filter(|l| l.method == "tools/call").collect()
+        self.log()
+            .into_iter()
+            .filter(|l| l.method == "tools/call")
+            .collect()
     }
 
     pub fn clear_log(&self) {
@@ -153,13 +159,22 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
-fn rpc_response(state: &UpstreamState, id: Value, result: Value, session: Option<String>) -> Response {
+fn rpc_response(
+    state: &UpstreamState,
+    id: Value,
+    result: Value,
+    session: Option<String>,
+) -> Response {
     let message = json!({"jsonrpc": "2.0", "id": id, "result": result});
     let mut response = if state.sse.load(Ordering::SeqCst) {
         let body = format!("event: message\ndata: {message}\n\n");
         ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
     } else {
-        ([(header::CONTENT_TYPE, "application/json")], message.to_string()).into_response()
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            message.to_string(),
+        )
+            .into_response()
     };
     if let Some(session) = session {
         response
@@ -188,16 +203,23 @@ async fn upstream_post(
         arguments: arguments.clone(),
         token: token.clone(),
     });
-    if let Some(accepted) = state.accepted.lock().unwrap().as_ref() {
-        if !token.as_ref().is_some_and(|t| accepted.contains(t)) {
-            let mut response = (StatusCode::UNAUTHORIZED, "no").into_response();
-            if state.challenge.load(Ordering::SeqCst) {
-                response
-                    .headers_mut()
-                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-            }
-            return response;
+    if state.server_error.load(Ordering::SeqCst) {
+        let body = format!(
+            "boom while handling Bearer {}",
+            token.clone().unwrap_or_default()
+        );
+        return (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+    }
+    if let Some(accepted) = state.accepted.lock().unwrap().as_ref()
+        && !token.as_ref().is_some_and(|t| accepted.contains(t))
+    {
+        let mut response = (StatusCode::UNAUTHORIZED, "no").into_response();
+        if state.challenge.load(Ordering::SeqCst) {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
+        return response;
     }
     let id = message["id"].clone();
     if id.is_null() {
@@ -206,7 +228,10 @@ async fn upstream_post(
     match method.as_str() {
         "initialize" => {
             let session = state.sessions.load(Ordering::SeqCst).then(|| {
-                format!("sess-{}", state.session_counter.fetch_add(1, Ordering::SeqCst))
+                format!(
+                    "sess-{}",
+                    state.session_counter.fetch_add(1, Ordering::SeqCst)
+                )
             });
             let version = message["params"]["protocolVersion"]
                 .as_str()
@@ -227,6 +252,20 @@ async fn upstream_post(
             let tools = state.tools.lock().unwrap().clone();
             rpc_response(&state, id, json!({"tools": tools}), None)
         }
+        "tools/call" if tool_name.as_deref() == Some("explode") => {
+            let error = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "tool exploded"}});
+            (
+                [(header::CONTENT_TYPE, "application/json")],
+                error.to_string(),
+            )
+                .into_response()
+        }
+        "tools/call" if tool_name.as_deref() == Some("fail_softly") => rpc_response(
+            &state,
+            id,
+            json!({"content": [{"type": "text", "text": "no such issue"}], "isError": true}),
+            None,
+        ),
         "tools/call" => {
             let mut text = format!(
                 "ran {} with {}",
@@ -234,7 +273,10 @@ async fn upstream_post(
                 arguments.unwrap_or(Value::Null)
             );
             if state.echo_token.load(Ordering::SeqCst) {
-                text.push_str(&format!(" (Authorization: Bearer {})", token.unwrap_or_default()));
+                text.push_str(&format!(
+                    " (Authorization: Bearer {})",
+                    token.unwrap_or_default()
+                ));
             }
             rpc_response(
                 &state,
@@ -246,7 +288,11 @@ async fn upstream_post(
         "ping" => rpc_response(&state, id, json!({}), None),
         _ => {
             let error = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no such method"}});
-            ([(header::CONTENT_TYPE, "application/json")], error.to_string()).into_response()
+            (
+                [(header::CONTENT_TYPE, "application/json")],
+                error.to_string(),
+            )
+                .into_response()
         }
     }
 }
@@ -457,12 +503,11 @@ pub struct Rpc {
 pub fn parse_rpc(content_type: &str, body: &str) -> Value {
     if content_type.contains("text/event-stream") {
         for line in body.lines() {
-            if let Some(data) = line.strip_prefix("data:") {
-                if let Ok(v) = serde_json::from_str::<Value>(data.trim()) {
-                    if v.get("id").is_some() {
-                        return v;
-                    }
-                }
+            if let Some(data) = line.strip_prefix("data:")
+                && let Ok(v) = serde_json::from_str::<Value>(data.trim())
+                && v.get("id").is_some()
+            {
+                return v;
             }
         }
         Value::Null
@@ -554,7 +599,10 @@ impl Rpc {
     /// The text of the first content block, parsed as JSON when it is.
     pub async fn tool_json(&mut self, name: &str, arguments: Value) -> (Value, bool) {
         let result = self.tool(name, arguments).await;
-        let text = result["content"][0]["text"].as_str().unwrap_or("").to_string();
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
         let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
         (value, result["isError"].as_bool().unwrap_or(false))
     }

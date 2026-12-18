@@ -235,8 +235,17 @@ fn the_native_read_lists_are_fourteen_and_nineteen() {
 fn an_agent_can_find_a_supabase_project_id_in_any_mode() {
     let sb = service("supabase");
     for mode in [Mode::ReadOnly, Mode::SafeWrites] {
-        for op in ["list_organizations", "get_organization", "list_projects", "get_project"] {
-            assert_eq!(decide(&sb, "main", op, None, mode).verdict, Verdict::Allow, "{op}");
+        for op in [
+            "list_organizations",
+            "get_organization",
+            "list_projects",
+            "get_project",
+        ] {
+            assert_eq!(
+                decide(&sb, "main", op, None, mode).verdict,
+                Verdict::Allow,
+                "{op}"
+            );
         }
     }
 }

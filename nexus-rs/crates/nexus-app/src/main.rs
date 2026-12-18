@@ -18,7 +18,12 @@ const USAGE: &str = "usage: nexus serve\n\n  serve   run the Nexus MCP server on
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["serve"] => match run_server() {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
