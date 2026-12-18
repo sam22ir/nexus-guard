@@ -1,0 +1,19 @@
+[package]
+name = "nexus-app"
+description = "The nexus program: `nexus serve` runs the MCP server (the control panel joins it in a later milestone)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "nexus"
+path = "src/main.rs"
+
+[dependencies]
+nexus-core = { path = "../nexus-core" }
+nexus-mcp = { path = "../nexus-mcp" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal"] }

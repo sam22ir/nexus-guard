@@ -12,7 +12,18 @@ use url::{Host, Url};
 const SERVICES_JSON: &str = include_str!("../data/services.json");
 
 /// Read-only Supabase tools, the whole native allowlist. Matched by exact name.
+///
+/// The first four are the account-level tools an agent needs to find a project id now that
+/// Nexus forwards at account scope (no `project_ref` pin). The hosted server exposes them
+/// only without `project_ref`; all four are annotated `readOnlyHint: true` and
+/// `destructiveHint: false` (supabase-community/supabase-mcp, commit 5dbac220,
+/// `packages/mcp-server-supabase/src/tools/account-tools.ts`). `get_organization` and
+/// `get_project` take `id`, not `project_id`. The rest take `project_id`.
 pub const SUPABASE_READ_TOOLS: &[&str] = &[
+    "list_organizations",
+    "get_organization",
+    "list_projects",
+    "get_project",
     "list_tables",
     "list_extensions",
     "list_migrations",
@@ -63,6 +74,15 @@ impl NativeProvider {
             NativeProvider::Github => GITHUB_READ_TOOLS,
         }
     }
+
+    /// The MCP address Nexus forwards to. Supabase is asked for `read_only=true` as a second
+    /// lock behind the allowlist, and carries no `project_ref`: the agent names the project.
+    pub fn mcp_url(self) -> &'static str {
+        match self {
+            NativeProvider::Supabase => "https://mcp.supabase.com/mcp?read_only=true",
+            NativeProvider::Github => "https://api.githubcopilot.com/mcp",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +118,16 @@ impl Service {
         match &self.kind {
             ServiceKind::Remote { mcp_url } => Some(mcp_url),
             _ => None,
+        }
+    }
+
+    /// The address a call is forwarded to: a remote service's own, or a native one's.
+    /// `None` for a service with no address, which is never contacted.
+    pub fn upstream_url(&self) -> Option<&str> {
+        match &self.kind {
+            ServiceKind::Remote { mcp_url } => Some(mcp_url),
+            ServiceKind::Native(native) => Some(native.mcp_url()),
+            ServiceKind::NoAddress => None,
         }
     }
 }

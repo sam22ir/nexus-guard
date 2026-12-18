@@ -4,8 +4,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Random hex, from the OS, for temporary names and account ids.
-pub(crate) fn random_hex(bytes: usize) -> io::Result<String> {
+/// Random hex (`2 * bytes` characters), from the OS: temporary names, account ids and the
+/// local access token.
+pub fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf)
         .map_err(|e| io::Error::other(format!("the system random source failed: {e}")))?;

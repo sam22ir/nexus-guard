@@ -13,8 +13,9 @@
 //! provider is asked for the tool list (after steps 1–2) before the decision; the call
 //! itself (`call_tool`) never happens for a block.
 //!
-//! The [`Provider`] trait is synchronous for now. The real one (M2) will make HTTP calls
-//! and may change the trait to async; the order above is what carries over.
+//! The [`Provider`] trait is synchronous. The real one (`nexus-mcp`'s `UpstreamProvider`)
+//! runs its async MCP client with `Handle::block_on`, and the server calls the gateway from
+//! `spawn_blocking`, so the order above is the only thing a provider has to respect.
 
 use std::fmt;
 
@@ -280,6 +281,20 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
 
     pub fn audit(&self) -> &AuditLog {
         &self.audit
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn paths(&self) -> &ConfigPaths {
+        &self.paths
+    }
+
+    /// The credential store, for callers that only need to know whether a sign-in exists
+    /// (`nexus.accounts`). Never hand a [`Secret`] it returns to an agent.
+    pub fn secrets(&self) -> &S {
+        &self.secrets
     }
 
     /// `nexus.request_access`: would this call be allowed? Never runs the tool and never

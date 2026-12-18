@@ -544,7 +544,7 @@ fn native_services_allow_only_their_read_list_whatever_the_mode() {
         ("github", "some_future_github_xyz"),
         ("supabase", "apply_migration"),
         ("supabase", "execute_sql"),
-        ("supabase", "list_projects"),
+        ("supabase", "create_project"),
     ] {
         let reason = blocked(&f.gateway.execute(&req(service, None, op, json!({}))))
             .reason
