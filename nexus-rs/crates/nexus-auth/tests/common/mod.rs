@@ -71,6 +71,8 @@ pub struct Config {
     pub device_interval: u64,
     pub device_verification_uri: Option<String>,
     pub device_fail: bool,
+    /// Leave this field out of the device-code answer.
+    pub device_drop_field: Option<&'static str>,
 }
 
 impl Default for Config {
@@ -98,6 +100,7 @@ impl Default for Config {
             device_interval: 1,
             device_verification_uri: None,
             device_fail: false,
+            device_drop_field: None,
         }
     }
 }
@@ -260,6 +263,24 @@ async fn handle(
         at: Instant::now(),
     });
     let cfg = state.config.lock().unwrap().clone();
+    // GitHub answers these endpoints form-encoded unless the request says it wants JSON, so
+    // a client that forgets the header must fail here as it would against the real service.
+    if method == Method::POST
+        && matches!(path.as_str(), "/device/code" | "/device/token" | "/token")
+    {
+        let wants_json = headers
+            .get("accept")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("application/json"));
+        if !wants_json {
+            return (
+                StatusCode::OK,
+                [("content-type", "application/x-www-form-urlencoded")],
+                "error=bad_request&error_description=this+fake+only+speaks+json+when+asked",
+            )
+                .into_response();
+        }
+    }
     let addr = state.addr.lock().unwrap().unwrap();
     let origin = format!("http://{addr}");
     let oversize = |kind: &str| {
@@ -425,16 +446,17 @@ async fn handle(
             if cfg.device_fail {
                 return json_response(200, json!({ "error": "device_flow_disabled" }));
             }
-            json_response(
-                200,
-                json!({
-                    "device_code": "dev-SECRET-1",
-                    "user_code": "ABCD-1234",
-                    "verification_uri": cfg.device_verification_uri.clone().unwrap_or_else(|| format!("{origin}/login/device")),
-                    "expires_in": cfg.device_expires_in,
-                    "interval": cfg.device_interval,
-                }),
-            )
+            let mut answer = json!({
+                "device_code": "dev-SECRET-1",
+                "user_code": "ABCD-1234",
+                "verification_uri": cfg.device_verification_uri.clone().unwrap_or_else(|| format!("{origin}/login/device")),
+                "expires_in": cfg.device_expires_in,
+                "interval": cfg.device_interval,
+            });
+            if let Some(field) = cfg.device_drop_field {
+                answer.as_object_mut().unwrap().remove(field);
+            }
+            json_response(200, answer)
         }
         ("POST", "/device/token") => {
             let f = form(&body_text);

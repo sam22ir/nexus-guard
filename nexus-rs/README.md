@@ -75,6 +75,25 @@ Tests are in `crates/nexus-core/tests/`. Each test ported from `mcp/*.test.mjs` 
 
 Tests are in `crates/nexus-auth/` (`src/tests.rs` for units, `tests/` for flows against a fake provider on 127.0.0.1: `browser_flow`, `discovery`, `device_flow`, `refresh`, `gateway_refresh`, `finish`; the fake is `tests/common/mod.rs`).
 
+Old Rust tests (`src-tauri/src/mcp_oauth.rs`, `github_auth.rs`) and where each went:
+
+| Old test | Now |
+|---|---|
+| `only_public_https_service_addresses_are_accepted` | `src/tests.rs` `only_public_https_addresses_are_accepted_by_a_production_policy`, `discovery.rs` `http_and_unlisted_origins_are_refused` (ADAPT: also host, port, userinfo) |
+| `finds_the_metadata_address_in_a_challenge` | `src/tests.rs` same name (KEEP) |
+| `asks_only_for_read_scopes` | `src/tests.rs` same name (KEEP) |
+| `discovery_needs_registration_and_pkce` | `discovery.rs` `a_service_without_pkce_or_registration_is_not_used` (ADAPT: against the fake) |
+| `the_sign_in_link_carries_pkce_state_and_the_resource` | `browser_flow.rs` `a_sign_in_runs_end_to_end_and_saves_a_usable_account` (ADAPT: the provider also checks the verifier against the challenge) |
+| `token_answers_become_a_renewable_record` | `src/tests.rs` `a_token_answer_becomes_a_renewable_record` (KEEP) |
+| `stored_records_round_trip_and_other_entries_are_ignored` | `src/tests.rs` `stored_records_round_trip_and_refresh_shortly_before_expiry`; the "other entries" half is dropped: the old file held every service's record, the new keychain holds one record per account key |
+| `device_start_needs_all_three_fields` | `device_flow.rs` `a_start_answer_missing_a_field_is_refused` (KEEP) |
+| `token_answers_map_to_poll_states` | `device_flow.rs` `expired_denied_and_misconfigured_end_the_sign_in`, `slow_down_*`, `a_failed_poll_is_retried_but_not_forever` (ADAPT: through a fake server) |
+| `tokens_that_never_expire_have_no_deadline_and_no_refresh` | `src/tests.rs` `a_record_that_never_expires_has_no_deadline`, `refresh.rs` `nothing_to_renew_is_unchanged_and_contacts_nothing` |
+| `refresh_happens_shortly_before_expiry_only_with_a_refresh_token` | `src/tests.rs` `stored_records_round_trip_and_refresh_shortly_before_expiry`, `gateway_refresh.rs` (ADAPT: end to end) |
+| `stored_json_uses_the_field_names_the_server_reads` | `browser_flow.rs` and `device_flow.rs`: `nexus_mcp::upstream::bearer_token` reads the saved record (ADAPT) |
+
+New in M3 (no old equivalent): wrong state, strays, replay, cancel and deadline on the loopback page; redirects refused with nothing sent on; oversize bodies; request timeouts; `expires_in` shapes; two calls refreshing once; no secret in any error or `Debug`; a stored record cannot redirect a refresh token; the gateway's refresh hook (`nexus-core/tests/refresh_hook.rs`); `Secret::redact` field masking.
+
 Tests are in `crates/nexus-mcp/tests/`: `e2e.rs` (a JSON-RPC session over HTTP against a fake upstream MCP server and a fake secret store), `http_surface.rs` (the nine `local-origin` behaviours, token, healthz, bad bodies), `local_access.rs` and `upstream.rs`. The shared fakes are in `tests/common/mod.rs`.
 
 Only Linux has been run so far; permission tests are `cfg(unix)`. CI now runs fmt, clippy and the tests of this workspace on Linux, macOS and Windows.

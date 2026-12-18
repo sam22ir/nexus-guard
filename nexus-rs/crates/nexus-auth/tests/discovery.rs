@@ -415,12 +415,15 @@ async fn supabase_signs_in_with_its_fixed_endpoints_and_the_token_refreshes() {
 }
 
 /// A stored Supabase or GitHub record that points its refresh somewhere else is not used:
-/// the refresh token is never sent to an address Nexus did not sign in with.
+/// the refresh token is never sent to an address Nexus did not sign in with. The client here
+/// allows both fake origins, so only the pin on the fixed endpoint can be what refuses.
 #[tokio::test]
 async fn a_tampered_token_endpoint_in_a_stored_record_is_not_used() {
     let fake = Fake::start().await;
     let elsewhere = Fake::start().await;
-    let client = fake.client();
+    let mut overrides = fake.overrides();
+    overrides.http_origins.push(elsewhere.origin());
+    let client = AuthClient::with_overrides(overrides).unwrap();
     let catalog = Catalog::builtin();
     let record = |endpoint: String| {
         nexus_core::secrets::Secret::new(
@@ -436,14 +439,31 @@ async fn a_tampered_token_endpoint_in_a_stored_record_is_not_used() {
             TokenSet::from_secret(&record(format!("{}/token", elsewhere.origin()))).unwrap();
         let error = err(client.refresh(catalog.get(service).unwrap(), &tokens).await);
         assert!(refused(&error), "{service}: {error}");
+        assert!(
+            error.to_string().contains("does not use"),
+            "the pin refused it: {error}"
+        );
     }
-    // An ordinary service's stored endpoint must still pass the address policy.
+    assert!(
+        elsewhere.seen().is_empty(),
+        "no refresh token reached the other address"
+    );
+
+    // The fixed endpoint itself still works, so the refusal above is about the address.
+    plant_refresh_token(&fake, "rt-SECRET-old");
+    let own = TokenSet::from_secret(&record(format!("{}/token", fake.origin()))).unwrap();
+    assert!(
+        client
+            .refresh(catalog.get("supabase").unwrap(), &own)
+            .await
+            .is_ok()
+    );
+
+    // Any other service's stored endpoint must still pass the address policy: a production
+    // client refuses plain http.
     let strict = AuthClient::new().unwrap();
     let tokens = TokenSet::from_secret(&record(format!("{}/token", elsewhere.origin()))).unwrap();
     let error = err(strict.refresh(&fake.service("linear"), &tokens).await);
     assert!(refused(&error), "{error}");
-    assert!(
-        elsewhere.seen().is_empty(),
-        "no refresh token reached either address"
-    );
+    assert!(elsewhere.seen().is_empty());
 }

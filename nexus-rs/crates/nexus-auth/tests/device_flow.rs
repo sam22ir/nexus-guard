@@ -314,6 +314,34 @@ async fn starting_refuses_what_it_should() {
     assert!(matches!(error, AuthError::Refused(_)), "{error}");
 }
 
+/// Ported from `github_auth.rs` `device_start_needs_all_three_fields`: an answer without a
+/// device code, user code or verification address is not a sign-in. (A missing `expires_in`
+/// or `interval` falls back to GitHub's documented defaults.)
+#[tokio::test]
+async fn a_start_answer_missing_a_field_is_refused() {
+    for field in ["device_code", "user_code", "verification_uri"] {
+        let fake = Fake::start().await;
+        fake.configure(|c| c.device_drop_field = Some(field));
+        let error = err(fake
+            .client()
+            .begin_device_sign_in(&github(), CLIENT_ID)
+            .await);
+        assert!(matches!(error, AuthError::Provider(_)), "{field}: {error}");
+        assert!(!error.to_string().contains("SECRET"), "{field}: {error}");
+    }
+    for field in ["expires_in", "interval"] {
+        let fake = Fake::start().await;
+        fake.configure(|c| c.device_drop_field = Some(field));
+        assert!(
+            fake.client()
+                .begin_device_sign_in(&github(), CLIENT_ID)
+                .await
+                .is_ok(),
+            "{field} has a default"
+        );
+    }
+}
+
 /// Nothing in an error or its `Debug` repeats the device code or a token.
 #[tokio::test]
 async fn no_secret_in_any_device_error() {

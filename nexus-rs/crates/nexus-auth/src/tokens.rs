@@ -181,7 +181,13 @@ pub(crate) enum TokenFailure {
 fn is_rejection(code: &str) -> bool {
     matches!(
         code,
-        "invalid_grant" | "bad_refresh_token" | "invalid_client" | "unauthorized_client"
+        "invalid_grant"
+            | "bad_refresh_token"
+            | "invalid_client"
+            | "unauthorized_client"
+            // GitHub's answer when a refresh needs a client secret that Nexus does not have:
+            // retrying cannot help, so the user is told to sign in again (manual test D).
+            | "incorrect_client_credentials"
     )
 }
 

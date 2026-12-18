@@ -82,6 +82,8 @@ For each account from A, B and C:
 2. Run `m3 refresh` a second time straight away. With rotating refresh tokens this also succeeds because the saved record was updated; if it fails with "sign in again" the new refresh token was not saved.
 3. `m3 tools <service> <label>` still works after the refresh (the new access token is accepted).
 
+**GitHub needs a close look here.** GitHub's documentation lists `client_secret` among the parameters of the refresh request, and `docs/github-app-setup.md` says device-flow tokens renew without one. Only a real account settles it. If `m3 refresh github me` prints "The service no longer accepts this sign-in. Sign in again." straight after a fresh sign-in (GitHub answers `incorrect_client_credentials`; the harness does not show the code), then GitHub App user tokens cannot be renewed without a client secret. That is not a crash: Nexus treats it as a revoked sign-in, so the user signs in again every 8 hours. Record it in the plan; the fixes are an app without token expiry (the setting "Expire user authorization tokens" off, then there is nothing to renew) or shipping a client secret, which the plan avoids.
+
 A failure to refresh means one of: the provider rejected the token (`Revoked`, sign in again), the token endpoint was not reachable (`Failed`, retry), or the stored endpoint no longer passes the address check.
 
 Forcing a real expiry (optional): GitHub's access tokens last 8 hours. Leave an account overnight, run `m3 tools github me`, and check it still answers. The harness reads the stored expiry, so it will refresh before using a token that is about to lapse.

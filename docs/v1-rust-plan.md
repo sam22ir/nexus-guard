@@ -202,6 +202,7 @@ Supabase goes through the generic code with its fixed addresses (authorization a
 - **Same-host rule.** Endpoints must share the issuer's host and port. A service whose authorization server is on another host is refused with a plain message. This is safe and may be too strict for some of the 24; the manual test records which. Loosening it means an allowlist of host pairs, not dropping the check.
 - **Metadata `issuer`** is checked against the address only when the server sends one.
 - **Cross-process refresh.** The lock is per process. `nexus serve` and the app could refresh the same account at the same moment; with a rotating refresh token one of them then fails and the user signs in again. The keychain re-read narrows the window but does not close it. Acceptable for v1; revisit if it shows up.
+- **GitHub refresh without a client secret.** `docs/github-app-setup.md` says device-flow tokens renew with no secret; GitHub's own reference lists `client_secret` for the refresh request. Unverified. Nexus sends none, and treats GitHub's `incorrect_client_credentials` as a revoked sign-in (sign in again), so the failure is clear, not a retry loop. If a real account shows it, either turn off "Expire user authorization tokens" on the app (nothing to renew) or accept a sign-in every 8 hours; do not ship a secret in the binary.
 - **`Secret::redact`** masks `access_token`, `refresh_token` and also `client_secret` (a stored record can carry one for a pre-registered app), each only when 8 or more characters, plus the whole value. The plan said only the first two; the third is a deliberate addition.
 
 ### Not verified in M3
@@ -242,7 +243,7 @@ Write these first, against a fake provider so no network is needed:
 9. Host and Origin refusals on every route; healthz answers.
 10. Config dir resolution per OS.
 
-`crates/nexus-core` also gets the Rust-only gaps: keychain key format, OAuth refresh, atomic write permissions, audit reader.
+`crates/nexus-core` also gets the Rust-only gaps: keychain key format, the credential-refresh hook, atomic write permissions, audit reader. OAuth itself lives in `nexus-auth`.
 
 ## UI (iced)
 

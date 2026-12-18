@@ -358,6 +358,7 @@ fn a_refused_grant_is_told_apart_from_other_failures() {
         r#"{"error":"invalid_grant"}"#,
         r#"{"error":"bad_refresh_token"}"#,
         r#"{"error":"invalid_client"}"#,
+        r#"{"error":"incorrect_client_credentials"}"#,
     ] {
         // Providers answer 400 or 401, and GitHub answers 200.
         for status in [400, 401, 200] {
