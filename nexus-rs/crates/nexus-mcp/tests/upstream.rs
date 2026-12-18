@@ -293,3 +293,27 @@ async fn a_tool_error_result_is_passed_on_and_a_protocol_error_is_a_failure() {
         "{hard:?}"
     );
 }
+
+/// A real service may answer `initialize` with an older protocol version than the one the
+/// client offered, and does not know the newer methods. The client must settle on the older
+/// one and still list and call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_that_answers_with_an_older_protocol_version_still_works() {
+    for version in ["2025-06-18", "2025-03-26", "2024-11-05"] {
+        let upstream = Upstream::start().await;
+        *upstream.state.pin_version.lock().unwrap() = Some(version.to_string());
+        let tools = list(provider(&upstream), token_json(TOKEN_A))
+            .await
+            .unwrap();
+        assert_eq!(tools.len(), default_tools().len(), "{version}");
+        let result = call(
+            provider(&upstream),
+            token_json(TOKEN_A),
+            "list_issues",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["isError"], false, "{version}");
+    }
+}

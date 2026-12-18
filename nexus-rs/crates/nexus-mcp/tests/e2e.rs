@@ -603,3 +603,93 @@ async fn an_unchallenged_401_also_means_revoked() {
     assert!(is_error);
     assert_eq!(v["revoked"], true, "{v}");
 }
+
+/// The 2026-07-28 protocol has no `initialize` and no session: each request names the client
+/// in `_meta`. Such a client gets the same surface, the same decisions and its own name in
+/// the audit log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_2026_07_28_client_with_no_session_gets_the_same_answers_and_is_named_in_the_audit() {
+    let nexus = TestNexus::start().await;
+    nexus.add_account("linear", "work", TOKEN_A, Mode::ReadOnly);
+    let raw = nexus.raw();
+    let host = raw.host();
+    let bearer = format!("Bearer {}", nexus.token);
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "new-protocol-agent", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let rpc = |method: &'static str, name: Option<&'static str>, mut params: Value| {
+        params["_meta"] = meta.clone();
+        let (host, bearer) = (host.clone(), bearer.clone());
+        async move {
+            let body =
+                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
+            let mut headers = vec![
+                ("host", host.as_str()),
+                ("authorization", bearer.as_str()),
+                ("content-type", "application/json"),
+                ("accept", "application/json, text/event-stream"),
+                ("mcp-protocol-version", "2026-07-28"),
+                ("mcp-method", method),
+            ];
+            if let Some(name) = name {
+                headers.push(("mcp-name", name));
+            }
+            let res = raw
+                .request("POST", "/mcp", &headers, Some(body.as_bytes()))
+                .await;
+            assert_eq!(res.status, 200, "{method}: {}", res.body);
+            let content_type = res.header("content-type").unwrap_or("").to_string();
+            parse_rpc(&content_type, &res.body)
+        }
+    };
+
+    let list = rpc("tools/list", None, json!({})).await;
+    assert_eq!(
+        names(&list),
+        ["nexus.accounts", "nexus.request_access", "nexus.execute"]
+    );
+    let text = |m: &Value| {
+        m["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let read = rpc(
+        "tools/call",
+        Some("nexus.execute"),
+        json!({"name": "nexus.execute", "arguments": {"service": "linear", "account": "work", "operation": "list_issues"}}),
+    )
+    .await;
+    assert!(text(&read).contains("ran list_issues"), "{read}");
+    let write = rpc(
+        "tools/call",
+        Some("nexus.execute"),
+        json!({"name": "nexus.execute", "arguments": {"service": "linear", "account": "work", "operation": "create_issue"}}),
+    )
+    .await;
+    assert_eq!(write["result"]["isError"], true);
+    assert!(text(&write).contains("\"decision\":\"block\""), "{write}");
+    let unknown = rpc(
+        "tools/call",
+        Some("nexus.execute"),
+        json!({"name": "nexus.execute", "arguments": {"service": "linear", "account": "nobody", "operation": "list_issues"}}),
+    )
+    .await;
+    assert_eq!(unknown["result"]["isError"], true);
+    assert_eq!(
+        nexus.upstream.tool_calls().len(),
+        1,
+        "only the read was forwarded"
+    );
+
+    let audit = nexus.audit_text();
+    assert!(audit.lines().count() >= 3);
+    assert!(
+        audit.lines().all(|l| l.contains("new-protocol-agent")),
+        "{audit}"
+    );
+    assert!(!audit.contains("unknown agent"));
+}

@@ -48,10 +48,11 @@ impl<S: SecretStore + 'static, P: Provider + 'static> NexusServer<S, P> {
 
 /// An agent's name for the audit log: what it called itself at `initialize`, cleaned.
 fn agent_name(context: &RequestContext<RoleServer>) -> String {
+    // `client_info` reads the name a 2026-07-28 request carries in `_meta` and, for the older
+    // protocol versions, the one given at `initialize`.
     let raw = context
-        .peer
-        .peer_info()
-        .map(|info| info.client_info.name.clone())
+        .client_info()
+        .map(|info| info.name)
         .unwrap_or_default();
     let clean: String = raw
         .chars()

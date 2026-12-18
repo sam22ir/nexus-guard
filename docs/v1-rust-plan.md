@@ -96,7 +96,9 @@ Chosen, with these terms:
 - TLS is `rustls` on the `ring` provider, installed once at start (`reqwest` 0.13 `rustls-no-provider`). The default `aws-lc-rs` provider is not in the tree, so no build needs NASM or CMake on Windows. `ring`'s default provider is marked deprecated by `rustls` because it lacks post-quantum key exchange; acceptable for now, revisit when `rustls` offers a supported `ring` path.
 - The handler is hand-written (`ServerHandler::list_tools` and `call_tool`), not the `#[tool_router]` macro, so `tools/list` returns exactly the three dotted tools while the underscore and `<service>__<tool>` names stay callable.
 - `nexus-core`'s `Gateway` and `Provider` stay synchronous (no change to M1's tests). The server runs each call with `spawn_blocking`; `UpstreamProvider` runs the async client with `Handle::block_on`, which is allowed on a blocking-pool thread.
-- Each provider call opens a fresh MCP session to the service and closes it, so the tool list is read again on every call (a tool the service stopped offering blocks at once). It costs a handshake per call; session reuse is a possible later optimisation.
+- Each provider call opens a fresh MCP session to the service and closes it, so the tool list is read again on every call (a tool the service stopped offering blocks at once). A remote `execute` therefore makes two sessions (one to list tools, one to call) and a native one makes one, about six round trips for a remote call; session reuse is a possible later optimisation.
+- Both protocol generations are covered by tests: the 2025 handshake with sessions, and the 2026-07-28 form with no `initialize`, no session and the client's name in each request's `_meta` (the audit log names the agent either way). The server reads the name with `RequestContext::client_info()`, which takes the request's `_meta` first and the `initialize` name second. In rmcp 3.16.0 with legacy session mode on, `peer_info()` also carries the name for a 2026-07-28 request, so the test pins the audit behaviour and cannot tell the two accessors apart; `client_info()` stays because it is the documented one for both protocol generations. Older client versions are exercised through the pinned fake service; no real 2025 agent was run against the server. On the client side a service that answers `initialize` with 2025-06-18, 2025-03-26 or 2024-11-05 still works.
+- Redirects are off, so a service that moves its address would break. Checked 2026-12-18: an unauthenticated `POST` to all 24 catalog addresses and both native ones returned no 3xx (23 answered `401`, Hugging Face answered `200`), so none needs a different stored URL today.
 - Redirects are off (`Policy::none()`), the production client is https only, and a tool result has any string equal to the token replaced with `[redacted]`.
 - A 401 from the service, with or without a `WWW-Authenticate` challenge, becomes `block { revoked: true }`. The unchallenged case arrives from `rmcp` as the text `HTTP 401 ...`; a test pins that format so an upgrade that changes it fails loudly.
 - Not relied on: `rmcp`'s own Host and Origin validation. Nexus's guard runs first on every route (it also covers `/healthz` and the 403 bodies the Node server had).
@@ -132,7 +134,7 @@ GitHub: `GITHUB_READ_TOOLS` (19) was not re-verified. The current `github-mcp-se
 
 ### How each agent sends the Nexus token
 
-Checked 2026-12-18 against the agents' own docs (fetched pages), except where marked. In every row the value written is `Authorization: Bearer <token>` with the token from `local-server.json` and the URL from the same file (`http://127.0.0.1:<port>/mcp`).
+Checked 2026-12-18 against the agents' own docs (the pages were fetched and the keys read in them), except Cursor. In every row the value written is `Authorization: Bearer <token>` with the token from `local-server.json` and the URL from the same file (`http://127.0.0.1:<port>/mcp`).
 
 | Agent | Config key or command | Source | Notes |
 |---|---|---|---|
@@ -144,6 +146,15 @@ Checked 2026-12-18 against the agents' own docs (fetched pages), except where ma
 
 No agent was found that cannot send a header. If one turns up (Cursor is the only open question), the fallback is the token as the first URL path segment, `http://127.0.0.1:PORT/mcp/<token>`. It is not built and should stay a last resort: URLs end up in logs, process lists and crash reports far more often than headers do.
 
+### Not verified in M2
+
+- macOS and Windows CI: the new steps ran on Linux only; the 3-OS matrix has not run on this branch.
+- Cursor's header config (see the table).
+- The GitHub read allowlist (19) was not re-checked against the live `tools/list`; GitHub's and Supabase's live lists need an authenticated session, which M3 provides.
+- Supabase's live `tools/list` (401 without OAuth). The 14-tool allowlist rests on the source at the pinned commit and on the tool annotations there.
+- Vercel and Neon argument names (`project_id` or similar): not checked.
+- A real agent over the wire: Claude Code, Codex, OpenCode and Gemini CLI were not run against `nexus serve`; only the HTTP and JSON-RPC session was (curl and the end-to-end tests).
+
 ### Rules in this plan that proved wrong or thin
 
 - "Check the Supabase, Vercel and Neon tool schemas for `project_id`": only Supabase was checked, and the answer is mixed (`get_project` and `get_organization` take `id`).
@@ -151,6 +162,7 @@ No agent was found that cannot send a header. If one turns up (Cursor is the onl
 - The Supabase allowlist of 10 could not find a project (known from M1); now 14.
 - "Everything refused is refused before any provider call" cannot hold for remote services (their tool kinds come from their own `tools/list`); read it as "before any tool call" (from M1, still true).
 - Installing the agent config through a command (`claude mcp add ... --header`) exposes the token on a command line; write the config file directly.
+- `Secret::redact` (nexus-core) treats every string of 8 or more characters inside the stored token JSON as secret. Fields that are not secret (scope, client id, a resource URL) would show as `[redacted]` in a service's result. Fix in M3 when the token shape is final: redact only `access_token` and `refresh_token`.
 - `nexus.execute` is annotated `readOnlyHint: false`, so some clients will ask the user to approve every execute call, reads included. That is a client choice; the alternative (annotating it read-only) would be a false statement.
 - `nexus.request_access` writes an `allow` line to the audit log (the gateway audits every decision) although nothing runs; the log cannot tell a check from a run. Either add a field or stop auditing checks.
 

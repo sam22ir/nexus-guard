@@ -55,6 +55,8 @@ pub struct UpstreamState {
     pub redirect_to: Mutex<Option<String>>,
     /// Answer every POST with a 500 whose body contains the bearer token.
     pub server_error: AtomicBool,
+    /// Always answer `initialize` with this protocol version, whatever the client offered.
+    pub pin_version: Mutex<Option<String>>,
     /// Hand out `Mcp-Session-Id`.
     pub sessions: AtomicBool,
     pub session_counter: AtomicUsize,
@@ -111,6 +113,7 @@ impl Upstream {
             echo_token: AtomicBool::new(false),
             redirect_to: Mutex::new(None),
             server_error: AtomicBool::new(false),
+            pin_version: Mutex::new(None),
             sessions: AtomicBool::new(true),
             session_counter: AtomicUsize::new(0),
         });
@@ -233,10 +236,17 @@ async fn upstream_post(
                     state.session_counter.fetch_add(1, Ordering::SeqCst)
                 )
             });
-            let version = message["params"]["protocolVersion"]
-                .as_str()
-                .unwrap_or("2025-06-18")
-                .to_string();
+            let version = state
+                .pin_version
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| {
+                    message["params"]["protocolVersion"]
+                        .as_str()
+                        .unwrap_or("2025-06-18")
+                        .to_string()
+                });
             rpc_response(
                 &state,
                 id,
