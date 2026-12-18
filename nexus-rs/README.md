@@ -2,11 +2,11 @@
 
 The Rust rebuild of Nexus (v1): a local bucket of services, each with several signed-in accounts. See `docs/v1-rust-plan.md` for the plan. This folder is its own Cargo workspace and does not touch `src-tauri/`, `mcp/` or `src/`.
 
-Status: **M1 (`nexus-core`) and M2 (`nexus-mcp`, `nexus serve`)**.
+Status: **M1 (`nexus-core`), M2 (`nexus-mcp`, `nexus serve`) and M3 (`nexus-auth`, built and tested with fakes; the real-account run is still to do)**.
 
 ```sh
 cd nexus-rs
-cargo test                       # core + mcp; 1 more test needs a real keychain
+cargo test                       # core + mcp + auth; 1 more test needs a real keychain
 cargo test -- --ignored          # the live keychain round trip
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
@@ -38,13 +38,29 @@ cargo run -p nexus-app -- serve  # the MCP server, in the foreground (Ctrl-C to 
 | `server` | The `axum` app: `/healthz`, `/mcp` (Streamable HTTP via `rmcp`), the guard in front of both |
 | `nexus-app` (`nexus serve`) | The binary: config folder, keychain, provider and gateway wired together |
 
+## Built (`crates/nexus-auth`)
+
+| Module | What it does |
+|---|---|
+| `policy` | Which sign-in addresses are acceptable (https, public host, issuer's host, `resource` match); the one place that decides |
+| `http` | The one HTTP client: redirects off, 1 MiB body cap, timeouts, `ring` TLS provider |
+| `discovery`, `exchange`, `client` | MCP OAuth: metadata, dynamic registration, PKCE, authorization link, code exchange; Supabase's fixed endpoints |
+| `callback`, `browser` | The loopback page (one use, ignores strays, never echoes) and the browser sign-in handle with `wait(deadline)` and cancel |
+| `device` | GitHub device code: interval, `slow_down`, expiry, cancel |
+| `tokens`, `refresh` | The stored token record; `TokenRefresher`, the gateway's refresh hook (before expiry, and once on a 401) |
+| `finish` | Saves a finished sign-in as an account plus its keychain entry |
+
+No secret-holding type has `Debug` or `Display`; a compile-time test keeps it that way. Manual real-account checks: `docs/m3-manual-test.md`, with `cargo run -p nexus-auth --example manual_sign_in` (needs `NEXUS_CONFIG_DIR`; it uses its own keychain service).
+
 The SDK choice, the Supabase allowlist evidence and the per-agent header table are in `docs/v1-rust-plan.md`, section "M2 decisions".
 
 ## Not built
 
 - Registering `nexus serve` as a login service (M5). It runs in the foreground only.
 - Reusing an upstream session between calls: each call does its own handshake.
-- OAuth discovery, PKCE, GitHub device flow, Supabase key flow, token refresh (M3). The gateway only maps an auth failure to `block { revoked: true }`.
+- A real sign-in against a real provider: only fakes were used (`docs/m3-manual-test.md` has the steps). The Supabase publishable-key paste flow was dropped on purpose.
+- Revoking a token at the provider when an account is removed.
+- Sharing a refresh between the app and `nexus serve` at the same instant (the lock is per process).
 - The iced app, agent connect and packaging (M4, M5).
 - Loading or saving user-added services (`custom-services.json` has a path but no reader or writer).
 - Per-account resource limits, environments, Guard overrides and the cost axis (out of v1).
@@ -56,6 +72,27 @@ Known limit (for `SECURITY.md`): the account, mode and audit files are in the us
 ## Tests
 
 Tests are in `crates/nexus-core/tests/`. Each test ported from `mcp/*.test.mjs` has a `/// Node:` doc comment naming its source and whether it was kept as is (KEEP), re-keyed from workspace to account (ADAPT) or is new (NEW). The gateway tests run against a fake provider and a spying secret store that share one event log, so they can prove what was contacted, and in which order.
+
+Tests are in `crates/nexus-auth/` (`src/tests.rs` for units, `tests/` for flows against a fake provider on 127.0.0.1: `browser_flow`, `discovery`, `device_flow`, `refresh`, `gateway_refresh`, `finish`; the fake is `tests/common/mod.rs`).
+
+Old Rust tests (`src-tauri/src/mcp_oauth.rs`, `github_auth.rs`) and where each went:
+
+| Old test | Now |
+|---|---|
+| `only_public_https_service_addresses_are_accepted` | `src/tests.rs` `only_public_https_addresses_are_accepted_by_a_production_policy`, `discovery.rs` `http_and_unlisted_origins_are_refused` (ADAPT: also host, port, userinfo) |
+| `finds_the_metadata_address_in_a_challenge` | `src/tests.rs` same name (KEEP) |
+| `asks_only_for_read_scopes` | `src/tests.rs` same name (KEEP) |
+| `discovery_needs_registration_and_pkce` | `discovery.rs` `a_service_without_pkce_or_registration_is_not_used` (ADAPT: against the fake) |
+| `the_sign_in_link_carries_pkce_state_and_the_resource` | `browser_flow.rs` `a_sign_in_runs_end_to_end_and_saves_a_usable_account` (ADAPT: the provider also checks the verifier against the challenge) |
+| `token_answers_become_a_renewable_record` | `src/tests.rs` `a_token_answer_becomes_a_renewable_record` (KEEP) |
+| `stored_records_round_trip_and_other_entries_are_ignored` | `src/tests.rs` `stored_records_round_trip_and_refresh_shortly_before_expiry`; the "other entries" half is dropped: the old file held every service's record, the new keychain holds one record per account key |
+| `device_start_needs_all_three_fields` | `device_flow.rs` `a_start_answer_missing_a_field_is_refused` (KEEP) |
+| `token_answers_map_to_poll_states` | `device_flow.rs` `expired_denied_and_misconfigured_end_the_sign_in`, `slow_down_*`, `a_failed_poll_is_retried_but_not_forever` (ADAPT: through a fake server) |
+| `tokens_that_never_expire_have_no_deadline_and_no_refresh` | `src/tests.rs` `a_record_that_never_expires_has_no_deadline`, `refresh.rs` `nothing_to_renew_is_unchanged_and_contacts_nothing` |
+| `refresh_happens_shortly_before_expiry_only_with_a_refresh_token` | `src/tests.rs` `stored_records_round_trip_and_refresh_shortly_before_expiry`, `gateway_refresh.rs` (ADAPT: end to end) |
+| `stored_json_uses_the_field_names_the_server_reads` | `browser_flow.rs` and `device_flow.rs`: `nexus_mcp::upstream::bearer_token` reads the saved record (ADAPT) |
+
+New in M3 (no old equivalent): wrong state, strays, replay, cancel and deadline on the loopback page; redirects refused with nothing sent on; oversize bodies; request timeouts; `expires_in` shapes; two calls refreshing once; no secret in any error or `Debug`; a stored record cannot redirect a refresh token; the gateway's refresh hook (`nexus-core/tests/refresh_hook.rs`); `Secret::redact` field masking.
 
 Tests are in `crates/nexus-mcp/tests/`: `e2e.rs` (a JSON-RPC session over HTTP against a fake upstream MCP server and a fake secret store), `http_surface.rs` (the nine `local-origin` behaviours, token, healthz, bad bodies), `local_access.rs` and `upstream.rs`. The shared fakes are in `tests/common/mod.rs`.
 

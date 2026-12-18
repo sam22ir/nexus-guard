@@ -86,12 +86,7 @@ impl AccessToken {
 
     /// Does `candidate` equal this token? Takes the same time wherever they differ.
     pub fn matches(&self, candidate: &str) -> bool {
-        let (a, b) = (self.0.as_bytes(), candidate.as_bytes());
-        let mut diff = a.len() ^ b.len();
-        for i in 0..a.len().max(b.len()) {
-            diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
-        }
-        diff == 0
+        nexus_core::secrets::constant_time_eq(self.0.as_bytes(), candidate.as_bytes())
     }
 }
 

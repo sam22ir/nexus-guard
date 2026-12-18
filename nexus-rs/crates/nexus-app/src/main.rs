@@ -6,6 +6,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use nexus_auth::TokenRefresher;
 use nexus_core::catalog::Catalog;
 use nexus_core::config_dir::ConfigPaths;
 use nexus_core::gateway::Gateway;
@@ -55,12 +56,17 @@ fn run_server() -> Result<(), String> {
         .build()
         .map_err(|e| format!("could not start: {e}"))?;
     let provider = UpstreamProvider::new(runtime.handle().clone())?;
-    let gateway = Arc::new(Gateway::new(
-        paths,
-        Catalog::builtin(),
-        KeyringSecretStore::new(),
-        provider,
-    ));
+    // Renews a sign-in before it expires and once when a service answers 401.
+    let refresher = TokenRefresher::new(runtime.handle().clone()).map_err(|e| e.to_string())?;
+    let gateway = Arc::new(
+        Gateway::new(
+            paths,
+            Catalog::builtin(),
+            KeyringSecretStore::new(),
+            provider,
+        )
+        .with_refresher(refresher),
+    );
     let url = access.url();
     let token = access.token().clone();
     runtime.block_on(async move {

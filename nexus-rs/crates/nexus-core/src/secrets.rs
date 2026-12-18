@@ -32,17 +32,20 @@ impl Secret {
         &self.0
     }
 
-    /// `text` with this secret removed: the whole value, and, when it is a JSON object
-    /// (the stored token JSON), each string inside it that is long enough to be a token.
+    /// `text` with this secret removed: the whole value and, when the value is the stored
+    /// token JSON, the strings in its secret fields ([`SECRET_FIELDS`]). Other fields (the
+    /// scope, a client id, a resource URL, the token endpoint) are not secret and stay.
     pub fn redact(&self, text: &str) -> String {
         let mut needles = vec![self.0.clone()];
         if let Ok(serde_json::Value::Object(map)) =
             serde_json::from_str::<serde_json::Value>(&self.0)
         {
             needles.extend(
-                map.values()
+                SECRET_FIELDS
+                    .iter()
+                    .filter_map(|field| map.get(*field))
                     .filter_map(|v| v.as_str())
-                    .filter(|s| s.len() >= 8)
+                    .filter(|s| s.len() >= MIN_FIELD_LEN)
                     .map(str::to_string),
             );
         }
@@ -53,6 +56,25 @@ impl Secret {
         }
         out
     }
+}
+
+/// The fields of the stored token JSON that are secret. `client_secret` is not in the
+/// brief's list; it is a credential in the same record, so it is masked too.
+pub const SECRET_FIELDS: &[&str] = &["access_token", "refresh_token", "client_secret"];
+
+/// A secret field shorter than this is not masked (replacing a 3-letter string everywhere
+/// would wreck the text). Real tokens are far longer. The whole stored value is always masked.
+const MIN_FIELD_LEN: usize = 8;
+
+/// Do `a` and `b` hold the same bytes? Takes the same time wherever they differ, so a
+/// caller cannot learn a secret one byte at a time. The one compare Nexus uses for the
+/// local access token, the OAuth `state` and anything else secret.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+    }
+    diff == 0
 }
 
 impl fmt::Debug for Secret {

@@ -328,14 +328,24 @@ impl AccountStore {
             .position(|a| a.service == service && label_key(&a.label) == key)
     }
 
-    /// Add an account in `read-only` mode with a fresh random id. Does not store a
-    /// credential: signing in does that.
-    pub fn add(
-        &mut self,
+    /// Would [`AccountStore::add`] accept this service and label? Changes nothing. The app
+    /// asks before sending the user to a sign-in page, so a taken or invalid label is
+    /// found out before the sign-in, not after it.
+    pub fn check_new(
+        &self,
         catalog: &Catalog,
         service: &str,
         label: &str,
-    ) -> Result<Account, StoreError> {
+    ) -> Result<(), StoreError> {
+        self.validate_new(catalog, service, label).map(|_| ())
+    }
+
+    fn validate_new(
+        &self,
+        catalog: &Catalog,
+        service: &str,
+        label: &str,
+    ) -> Result<(String, String), StoreError> {
         let service = catalog
             .get(service)
             .map(|s| s.id.clone())
@@ -344,6 +354,18 @@ impl AccountStore {
         if self.position(&service, &label).is_some() {
             return Err(StoreError::DuplicateLabel(label));
         }
+        Ok((service, label))
+    }
+
+    /// Add an account in `read-only` mode with a fresh random id. Does not store a
+    /// credential: signing in does that.
+    pub fn add(
+        &mut self,
+        catalog: &Catalog,
+        service: &str,
+        label: &str,
+    ) -> Result<Account, StoreError> {
+        let (service, label) = self.validate_new(catalog, service, label)?;
         let account = Account {
             id: format!("acc_{}", random_hex(16)?),
             service,
