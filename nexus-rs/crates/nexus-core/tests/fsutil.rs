@@ -1,6 +1,6 @@
 //! The one shared atomic-write helper.
 
-use nexus_core::fsutil::{atomic_write, create_private_dir_all};
+use nexus_core::fsutil::atomic_write;
 
 fn names(dir: &std::path::Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
@@ -67,6 +67,7 @@ fn a_failed_write_changes_nothing_and_leaves_no_temporary_files() {
 #[cfg(unix)]
 #[test]
 fn new_folders_are_created_0700() {
+    use nexus_core::fsutil::create_private_dir_all;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let deep = dir.path().join("a").join("b");
