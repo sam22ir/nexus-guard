@@ -35,7 +35,7 @@
 // would be meaningless.
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { PROVIDER_CATALOG, accountLabelForConnection, tierForProvider, type Account, type Connection, type Project } from "./store";
+import { PROVIDER_CATALOG, accountLabelForConnection, tierForProvider, tierLabel, type Account, type Connection, type Project } from "./store";
 import { Button } from "@heroui/react";
 import { Icon, type IconName } from "./ui";
 import { useCanvasCamera } from "./useCanvasCamera";
@@ -672,7 +672,7 @@ export function TopologyGraph({ projects, sessions, entries, accounts, environme
                     <strong className="block truncate text-[13px] font-semibold text-(--text)">{connection.provider}</strong>
                     <small className="block truncate text-[12px] text-(--muted)">{accountLabel}</small>
                   </span>
-                  <span className="nx-badge shrink-0" data-tone={tier === "native" ? "success" : tier === "curated" ? "info" : "warning"}>{tier}</span>
+                  <span className="nx-badge shrink-0" data-tone={tier === "native" ? "success" : tier === "curated" ? "info" : "warning"}>{tierLabel(tier)}</span>
                 </div>
                 <p className="mt-2 flex items-center gap-2">
                   <span className="nx-mono min-w-0 truncate text-(--text)">{resource}</span>

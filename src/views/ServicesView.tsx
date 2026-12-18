@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PROVIDER_CATALOG, remoteServiceUrl, tierForProvider, type Account, type CustomService, type Project } from "../store";
+import { PROVIDER_CATALOG, remoteServiceUrl, tierForProvider, tierLabel, type Account, type CustomService, type Project } from "../store";
 import { Button } from "@heroui/react";
 import { Badge, Empty, Icon as NxIcon, type Tone } from "../ui";
 import { inputClass, selectClass } from "../app/styles";
@@ -12,7 +12,7 @@ type TierFilter = "all" | "native" | "linked";
 const tierTone = (tier: string): Tone => (tier === "native" ? "success" : tier === "curated" ? "info" : "warning");
 
 function howReached(tier: string, signedInTo: string | null, custom: boolean): string {
-  if (tier === "native") return "Native adapter: every operation is reviewed. Reads are allowed, and writes stay blocked until you allow them.";
+  if (tier === "native") return "Built in: every operation is reviewed. Reads are allowed, and writes stay blocked until you allow them.";
   if (signedInTo) {
     return `${custom ? "Added by you and not reviewed by Nexus. " : ""}Nexus signs in to ${signedInTo} and runs only the tools the service labels read-only. Safe changes need you to switch on "Allow safe writes" for a binding; anything destructive or unlabelled is refused.`;
   }
@@ -55,7 +55,7 @@ export function ServicesView({ projects, accounts, customServices, onAddCustomSe
   const visible = services.filter((s) =>
     (category === "All" || s.tags.includes(category)) &&
     (tierFilter === "all" || (tierFilter === "native" ? s.tier === "native" : accountsFor(s.provider).length > 0)) &&
-    (!q || [s.provider, s.tier, ...s.tags].some((f) => f.toLowerCase().includes(q))));
+    (!q || [s.provider, s.tier, tierLabel(s.tier), ...s.tags].some((f) => f.toLowerCase().includes(q))));
   const current = services.find((s) => s.provider === selected) ?? visible[0] ?? services[0];
 
   return (
@@ -79,7 +79,7 @@ export function ServicesView({ projects, accounts, customServices, onAddCustomSe
                 {categories.map((name) => <option key={name} value={name}>{name === "All" ? "Category: all" : name}</option>)}
               </select>
               <div className="nx-seg" role="tablist" aria-label="Show">
-                {([["all", "All"], ["native", "Native"], ["linked", "Linked"]] as const).map(([value, label]) => (
+                {([["all", "All"], ["native", "Built in"], ["linked", "Linked"]] as const).map(([value, label]) => (
                   <button key={value} type="button" role="tab" aria-selected={tierFilter === value} onClick={() => setTierFilter(value)}>{label}</button>
                 ))}
               </div>
@@ -96,7 +96,7 @@ export function ServicesView({ projects, accounts, customServices, onAddCustomSe
                     <span className="nx-row-sub">{service.tags.join(" · ")}</span>
                   </span>
                   {linked > 0 && <span className="text-[11.5px] text-(--muted)">{linked} linked</span>}
-                  <Badge tone={tierTone(service.tier)}>{service.tier}</Badge>
+                  <Badge tone={tierTone(service.tier)}>{tierLabel(service.tier)}</Badge>
                 </button>
               );
             })}
@@ -162,7 +162,7 @@ function ServiceDetail({ service, accounts, usedBy, projects, onAddAccount, onRe
           <strong className="text-[15px] font-semibold text-(--text)">{service.provider}</strong>
           <span className="truncate text-[12px] text-(--muted)">{service.tags.join(" · ")}</span>
         </span>
-        <Badge tone={tierTone(tier)}>{tier}</Badge>
+        <Badge tone={tierTone(tier)}>{tierLabel(tier)}</Badge>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3">

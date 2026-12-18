@@ -204,6 +204,11 @@ export function tierForProvider(provider: string): ProviderTier {
   return found ? found.tier : "self-added";
 }
 
+/** Plain-language name for a tier. Display only: filters and policy keep using the internal value. */
+export function tierLabel(tier: string): string {
+  return tier === "native" ? "Built in" : tier === "curated" ? "Sign-in" : tier === "self-added" ? "Added by you" : tier;
+}
+
 function normalizeAccountId(provider: string, label: string): string {
   const clean = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "account";
   return `${clean(label)}-${clean(provider)}`;
