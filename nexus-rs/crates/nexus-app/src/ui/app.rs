@@ -156,6 +156,9 @@ fn on_event(event: event::Event, _status: event::Status, _window: window::Id) ->
 
 /// The name the window gives the desktop: the basename of `packaging/linux/nexus-guard.desktop`.
 /// On Wayland the launcher's icon is found by matching it, so the two must stay the same.
+/// Only Linux uses it (macOS and Windows take the icon from the bundle and the .exe); the
+/// test build keeps it everywhere so the launcher entry is checked on every system.
+#[cfg(any(target_os = "linux", test))]
 pub const APPLICATION_ID: &str = "nexus-guard";
 
 /// The window icon: 64 by 64 raw RGBA, so no image decoder goes into the program. See
