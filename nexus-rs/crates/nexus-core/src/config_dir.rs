@@ -1,15 +1,31 @@
 //! Where Nexus keeps its files. Ported from `mcp/config-dir.mjs` and `config_dir_for` in
 //! src-tauri; the variable lookup is a parameter so tests never touch the environment.
 //!
-//! - Linux:   `$XDG_CONFIG_HOME/nexus-guard`, else `~/.config/nexus-guard`
-//! - macOS:   `~/Library/Application Support/nexus-guard`
-//! - Windows: `%APPDATA%\nexus-guard`
+//! - Linux:   `$XDG_CONFIG_HOME/nexus-guard/v1`, else `~/.config/nexus-guard/v1`
+//! - macOS:   `~/Library/Application Support/nexus-guard/v1`
+//! - Windows: `%APPDATA%\nexus-guard\v1`
 //!
-//! `NEXUS_CONFIG_DIR` overrides all of them.
+//! `NEXUS_CONFIG_DIR` overrides all of them and is used exactly as given.
+//!
+//! The `v1` subfolder keeps this program out of the folder the old Node/Tauri app uses
+//! (`nexus-guard` itself), which holds that app's `custom-services.json`,
+//! `write-grants.json` and `binding-scopes.json` ([`OLD_APP_FILES`]). Nothing here reads,
+//! writes or deletes those.
 
 use std::path::PathBuf;
 
 const APP_DIR: &str = "nexus-guard";
+/// The subfolder of [`APP_DIR`] this program uses. The old app keeps its own files one
+/// level up.
+const VERSION_DIR: &str = "v1";
+
+/// Files the old Node/Tauri app keeps in the `nexus-guard` folder. This program never
+/// touches them, and none of its own files has one of these names (a test pins both).
+pub const OLD_APP_FILES: [&str; 3] = [
+    "custom-services.json",
+    "write-grants.json",
+    "binding-scopes.json",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
@@ -76,23 +92,25 @@ pub fn config_dir_for(
                     .join("AppData")
                     .join("Roaming"),
             };
-            Ok(roaming.join(APP_DIR))
+            Ok(roaming.join(APP_DIR).join(VERSION_DIR))
         }
         Platform::MacOs => Ok(home_dir_for(&var)
             .ok_or(ConfigDirError::NoHome)?
             .join("Library")
             .join("Application Support")
-            .join(APP_DIR)),
+            .join(APP_DIR)
+            .join(VERSION_DIR)),
         Platform::Linux => {
             // A relative XDG path is ignored, as the spec says. Checked by hand so the
             // rule is the same on every host OS.
             if let Some(xdg) = set(&var, "XDG_CONFIG_HOME").filter(|v| v.starts_with('/')) {
-                return Ok(PathBuf::from(xdg).join(APP_DIR));
+                return Ok(PathBuf::from(xdg).join(APP_DIR).join(VERSION_DIR));
             }
             Ok(home_dir_for(&var)
                 .ok_or(ConfigDirError::NoHome)?
                 .join(".config")
-                .join(APP_DIR))
+                .join(APP_DIR)
+                .join(VERSION_DIR))
         }
     }
 }
@@ -137,7 +155,9 @@ impl ConfigPaths {
         self.dir.join("audit.jsonl")
     }
 
+    /// Services the user added by hand. Not `custom-services.json`: that name belongs to
+    /// the old app, which may share this folder when `NEXUS_CONFIG_DIR` points at it.
     pub fn custom_services(&self) -> PathBuf {
-        self.dir.join("custom-services.json")
+        self.dir.join("added-services.json")
     }
 }

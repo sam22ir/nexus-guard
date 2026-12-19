@@ -401,6 +401,40 @@ async fn reset_removes_what_it_says_and_keeps_the_server_settings() {
     assert_eq!(h.backend.load_prefs(), Prefs::default());
 }
 
+/// The old Node/Tauri app keeps `custom-services.json`, `write-grants.json` and
+/// `binding-scopes.json` in `nexus-guard`. Reset must leave them alone, both when they
+/// sit next to this program's folder (the default layout) and when `NEXUS_CONFIG_DIR`
+/// makes them share one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_never_touches_the_old_apps_files() {
+    let mut h = Harness::new();
+    h.add_account("vercel", "Work").await;
+    let parent = h.paths.dir().parent().unwrap().to_path_buf();
+    let mut old = Vec::new();
+    for dir in [parent, h.paths.dir()] {
+        for name in nexus_core::config_dir::OLD_APP_FILES {
+            let file = dir.join(name);
+            std::fs::write(&file, "{\"old\":true}").unwrap();
+            old.push(file);
+        }
+    }
+    h.send(Msg::AskReset);
+    h.send(Msg::ConfirmReset);
+    h.until("reset", |m| {
+        m.accounts.is_empty() && m.screen == Screen::FirstRun
+    })
+    .await;
+    h.settle().await;
+    for file in old {
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"old\":true}",
+            "{} must be untouched",
+            file.display()
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_stops_before_deleting_files_if_the_keychain_refuses() {
     let mut h = Harness::with_secrets(Arc::new(StuckKeychain(MemorySecretStore::new())));

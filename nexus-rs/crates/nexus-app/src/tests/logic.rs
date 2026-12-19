@@ -46,7 +46,7 @@ fn account(service: &str, label: &str, mode: Mode) -> Account {
 
 fn model() -> Model {
     Model::new(
-        "/home/test/.config/nexus-guard".to_string(),
+        "/home/test/.config/nexus-guard/v1".to_string(),
         services(),
         Prefs {
             first_run_done: true,
@@ -970,7 +970,9 @@ fn the_config_path_can_be_copied() {
     let mut m = model();
     assert_eq!(
         step(&mut m, Msg::CopyConfigPath),
-        vec![Effect::Copy(Hidden::new("/home/test/.config/nexus-guard"))]
+        vec![Effect::Copy(Hidden::new(
+            "/home/test/.config/nexus-guard/v1"
+        ))]
     );
 }
 

@@ -30,7 +30,7 @@ fn service(id: &str, name: &str, how: SignInHow) -> ServiceInfo {
 
 fn model() -> Model {
     let mut m = Model::new(
-        "/home/test/.config/nexus-guard".to_string(),
+        "/home/test/.config/nexus-guard/v1".to_string(),
         vec![
             service("supabase", "Supabase", SignInHow::Browser),
             service("github", "GitHub", SignInHow::DeviceCode),
