@@ -9,7 +9,7 @@ This file is the vocabulary and the standing rules. How it is built is in `docs/
 ## Language
 
 **Service**:
-A provider Nexus can talk to, such as Supabase or GitHub. Two are native (Supabase and GitHub, with fixed read lists); 24 are remote services in the bundled catalog (`nexus-rs/crates/nexus-core/data/services.json`); a person may add one by name and https address (not yet in the app).
+A provider Nexus can talk to, such as Supabase or GitHub. Two are native (Supabase and GitHub, with fixed read lists); 24 are remote services in the bundled catalog (`nexus-rs/crates/nexus-core/data/services.json`); a person may add one by name and https address (the panel's Services screen, "Add a service").
 _Avoid_: Account, resource
 
 **Account**:
@@ -44,7 +44,7 @@ The iced window you get by running `nexus` with no arguments: Services, Activity
 One line per decision: `ts`, `agent`, `service`, `account`, `operation`, `decision`, `reason`, and `check` when the line records a "may I?" question that ran nothing. It never holds a token, a secret or the call's arguments. The line for an allowed call is written before the provider is called.
 
 **Config folder**:
-`~/.config/nexus-guard/v1` on Linux, `~/Library/Application Support/nexus-guard/v1` on macOS, `%APPDATA%\nexus-guard\v1` on Windows, or `NEXUS_CONFIG_DIR` as given. Holds `accounts.json`, `modes.json`, `audit.jsonl`, `local-server.json`, `app-settings.json`, `added-services.json` (reserved; nothing reads it yet) and, on macOS, `serve.log`. No secret is stored here.
+`~/.config/nexus-guard/v1` on Linux, `~/Library/Application Support/nexus-guard/v1` on macOS, `%APPDATA%\nexus-guard\v1` on Windows, or `NEXUS_CONFIG_DIR` as given. Holds `accounts.json`, `modes.json`, `audit.jsonl`, `local-server.json`, `app-settings.json`, `added-services.json` (the services a person added; the panel and `nexus serve` read it on every call) and, on macOS, `serve.log`. No secret is stored here.
 
 **Unmanaged action**:
 Anything that does not go through Nexus, such as an agent running a provider's own CLI. Nexus cannot promise it saw or stopped it.

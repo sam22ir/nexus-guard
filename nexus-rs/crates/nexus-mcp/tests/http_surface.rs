@@ -311,11 +311,35 @@ async fn bad_bodies_and_wrong_methods_are_refused_and_the_server_stays_up() {
         res.status
     );
 
+    // Over the 1 MiB cap, with a Content-Length and as a chunked body: both are 413. Status 0
+    // (a reset that threw the reply away) is accepted only on Windows, where a server that
+    // closes on a body it has not read can look like that.
     let big = format!(r#"{{"data":"{}"}}"#, "x".repeat(2 * 1024 * 1024));
-    let res = send("POST", "/mcp", &[], Some(big.into_bytes())).await;
+    let res = send("POST", "/mcp", &[], Some(big.clone().into_bytes())).await;
     assert!(
-        res.status == 413 || res.status == 0 || (400..500).contains(&res.status),
-        "oversized -> {}",
+        res.status == 413 || (cfg!(windows) && res.status == 0),
+        "oversized with Content-Length -> {}",
+        res.status
+    );
+    let chunked_headers = json_headers(&[]);
+    let refs: Vec<(&str, &str)> = chunked_headers
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+    let res = raw
+        .request_chunked("POST", "/mcp", &refs, big.as_bytes(), 64 * 1024)
+        .await;
+    assert!(
+        res.status == 413 || (cfg!(windows) && res.status == 0),
+        "oversized chunked -> {}",
+        res.status
+    );
+    // A chunked body under the cap still works as a normal request.
+    let small = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let res = raw.request_chunked("POST", "/mcp", &refs, small, 16).await;
+    assert!(
+        !matches!(res.status, 0 | 413 | 500),
+        "small chunked body -> {}",
         res.status
     );
 

@@ -265,8 +265,9 @@ async fn errors_never_contain_the_token() {
     assert!(!message.contains(TOKEN_A));
 }
 
-/// A tool's own `isError: true` result is the service's answer and is passed on; a JSON-RPC
-/// error from the service is a failure with its message.
+/// A tool's own `isError: true` result is the tool's output and is passed on (with the
+/// token redacted). A JSON-RPC error from the service is a protocol error: a failure with
+/// fixed wording and the error's code, never the service's own message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_error_result_is_passed_on_and_a_protocol_error_is_a_failure() {
     let upstream = Upstream::start().await;
@@ -289,9 +290,80 @@ async fn a_tool_error_result_is_passed_on_and_a_protocol_error_is_a_failure() {
     .await
     .unwrap_err();
     assert!(
-        matches!(&hard, ProviderError::Failed(m) if m.contains("tool exploded")),
+        matches!(&hard, ProviderError::Failed(m)
+            if m.starts_with("The service answered the request with an error (code ")
+                && !m.contains("tool exploded")),
         "{hard:?}"
     );
+}
+
+/// What the agent sees on a failed call is fixed wording chosen by case. It never holds the
+/// service's address (with its query), the host, the port, the client library's words or
+/// the service's own error message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_says_what_kind_in_fixed_words_and_never_the_address() {
+    // Nothing is listening, and the address carries a query that must not reach the agent.
+    let dead = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let address = format!("http://{dead}/mcp?read_only=true&k=SECRETQ");
+    let overrides = HashMap::from([("linear".to_string(), address)]);
+    let secret = token_json(TOKEN_A);
+    for error in [
+        list(
+            UpstreamProvider::with_overrides(tokio::runtime::Handle::current(), overrides.clone())
+                .unwrap(),
+            secret.clone(),
+        )
+        .await
+        .unwrap_err(),
+        call(
+            UpstreamProvider::with_overrides(tokio::runtime::Handle::current(), overrides).unwrap(),
+            secret.clone(),
+            "list_issues",
+            json!({}),
+        )
+        .await
+        .unwrap_err(),
+    ] {
+        assert_eq!(
+            error,
+            ProviderError::Failed("Nexus could not connect to the service.".into())
+        );
+        let shown = format!("{error:?}");
+        for forbidden in [
+            "SECRETQ",
+            "read_only",
+            "127.0.0.1",
+            &dead.port().to_string(),
+            "/mcp",
+            "error sending request",
+            "reqwest",
+        ] {
+            assert!(!shown.contains(forbidden), "{forbidden}: {shown}");
+        }
+    }
+
+    // The service answers with a server error: the status, nothing else.
+    let upstream = Upstream::start().await;
+    upstream.state.server_error.store(true, Ordering::SeqCst);
+    for error in [
+        list(provider(&upstream), secret.clone()).await.unwrap_err(),
+        call(provider(&upstream), secret, "list_issues", json!({}))
+            .await
+            .unwrap_err(),
+    ] {
+        let ProviderError::Failed(message) = &error else {
+            panic!("{error:?}")
+        };
+        assert!(
+            message.starts_with("The service answered with HTTP status 5"),
+            "{message}"
+        );
+        assert!(!message.contains(&upstream.url()), "{message}");
+        assert!(!message.contains("127.0.0.1"), "{message}");
+    }
 }
 
 /// A real service may answer `initialize` with an older protocol version than the one the

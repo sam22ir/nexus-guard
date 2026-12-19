@@ -57,7 +57,7 @@ async fn a_sign_in_runs_end_to_end_and_saves_a_usable_account() {
     assert_eq!(registration["token_endpoint_auth_method"], "none");
 
     let state = param(&url, "state");
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     let page = get(addr, &target).await;
     assert_eq!(status_of(&page), 200);
@@ -157,7 +157,7 @@ async fn a_wrong_state_is_refused_and_the_wait_continues() {
     let client = fake.client();
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
 
     let forged = with_param(&target, "state", "attacker-chosen-state");
@@ -183,7 +183,7 @@ async fn stray_connections_and_wrong_requests_do_not_end_the_wait() {
     let client = fake.client();
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
 
     // A client that connects first and says nothing, and one that stops mid-request.
@@ -233,7 +233,7 @@ async fn the_loopback_page_closes_after_the_first_valid_callback() {
     let client = fake.client();
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     assert!(can_connect(addr).await, "open while waiting");
     assert_eq!(status_of(&get(addr, &target).await), 200);
@@ -260,7 +260,7 @@ async fn cancel_stops_the_wait_closes_the_page_and_sends_nothing() {
     let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     tokio::time::sleep(Duration::from_millis(50)).await;
     cancel.cancel();
-    let result = tokio::time::timeout(Duration::from_secs(2), wait)
+    let result = tokio::time::timeout(Duration::from_secs(20), wait)
         .await
         .expect("cancel ends the wait promptly")
         .unwrap();
@@ -279,7 +279,7 @@ async fn cancel_during_the_exchange_returns_cancelled() {
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
     let cancel = sign_in.cancel_handle();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     assert_eq!(status_of(&get(addr, &target).await), 200);
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -309,7 +309,7 @@ async fn a_denied_sign_in_is_declined_without_echoing_the_providers_words() {
     let url = sign_in.authorization_url().to_string();
     let state = param(&url, "state");
     let addr = callback_addr(&url);
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let target = format!(
         "/oauth/callback?error=access_denied&error_description=%3Cscript%3Eevil%3C%2Fscript%3E&state={state}"
     );
@@ -328,7 +328,7 @@ async fn an_error_with_the_wrong_state_does_not_end_the_wait() {
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
     let addr = callback_addr(&url);
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let page = get(addr, "/oauth/callback?error=access_denied&state=nope").await;
     assert_eq!(status_of(&page), 400);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -349,7 +349,7 @@ async fn failures_never_carry_a_code_state_verifier_or_token() {
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
     let state = param(&url, "state");
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     let code = param(&format!("http://x{target}"), "code");
     get(addr, &target).await;

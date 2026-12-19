@@ -15,7 +15,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use http_body_util::Limited;
+use http_body_util::{BodyExt, LengthLimitError, Limited};
 use nexus_core::gateway::{Gateway, Provider};
 use nexus_core::secrets::SecretStore;
 use rmcp::handler::server::ServerHandler;
@@ -126,7 +126,7 @@ struct Guard {
 }
 
 /// Host, Origin and token checks, before any route runs. Also caps the body.
-async fn guard(State(guard): State<Guard>, mut request: Request, next: Next) -> Response {
+async fn guard(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     if let Err(reason) = check_local_request(request.headers()) {
         return reply(StatusCode::FORBIDDEN, reason);
     }
@@ -158,10 +158,19 @@ async fn guard(State(guard): State<Guard>, mut request: Request, next: Next) -> 
     if too_big {
         return reply(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large.");
     }
-    // A body with no (or a false) length is cut off at the cap while it is read.
-    let (parts, body) = std::mem::take(&mut request).into_parts();
-    let request = Request::from_parts(parts, Body::new(Limited::new(body, MAX_BODY_BYTES)));
-    next.run(request).await
+    // A body with no (or a false) length, such as a chunked one, is read here up to the cap
+    // and refused with the same 413 when it goes over. (Left to the route, the cut-off
+    // surfaced as a 500.) MCP requests are small JSON, so reading one whole is fine.
+    let (parts, body) = request.into_parts();
+    let collected = match Limited::new(body, MAX_BODY_BYTES).collect().await {
+        Ok(collected) => collected,
+        Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => {
+            return reply(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large.");
+        }
+        Err(_) => return reply(StatusCode::BAD_REQUEST, "The request could not be read."),
+    };
+    next.run(Request::from_parts(parts, Body::from(collected.to_bytes())))
+        .await
 }
 
 async fn healthz() -> Response {

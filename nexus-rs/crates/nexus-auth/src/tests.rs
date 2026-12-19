@@ -232,6 +232,91 @@ fn asks_only_for_read_scopes() {
     );
 }
 
+/// Final review, R1: the filter is a deny-list, so it grows. Scopes that name a merge,
+/// an approval, money, signing or acting as someone, and wildcards, are not requested.
+#[test]
+fn scopes_that_name_money_approval_or_a_wildcard_are_not_requested() {
+    for bad in [
+        "read_merge",
+        "read_approve",
+        "read_transfer",
+        "read_pay",
+        "read:*",
+        "read:merge",
+        "view:approvals",
+        "repo:read-merge-requests",
+        "read.payments",
+        "read/payment",
+        "read billing",
+        "billing:read",
+        "read:charges",
+        "read_refund",
+        "viewer:sign",
+        "read:impersonate",
+        "read:sudo",
+        "read:superuser",
+        "read:elevated",
+        "read:privileged",
+        "read_cancel",
+        "read:close",
+        "read-trigger",
+        "view.commit",
+        "read_destroy",
+        "read:drop",
+        "read_purge",
+        "read.wipe",
+        "read/withdraw",
+        "read_revoke",
+        "READ_MERGE",
+        "*",
+        "*:read",
+        "read*",
+        "read:project.*",
+        "read:?",
+    ] {
+        assert!(
+            read_scopes(&strings(&[bad])).is_empty(),
+            "{bad} must not be requested"
+        );
+    }
+    // Next to them the real read scopes still come through, with `offline_access`.
+    assert_eq!(
+        read_scopes(&strings(&[
+            "read_merge",
+            "read:*",
+            "project:read",
+            "offline_access"
+        ])),
+        strings(&["project:read", "offline_access"])
+    );
+}
+
+/// The shapes real providers use for read scopes keep working.
+#[test]
+fn real_read_scope_shapes_are_still_requested() {
+    let real = [
+        "read:jira-work",
+        "project:read",
+        "org:read",
+        "read_user",
+        "read_api",
+        "read-mcp",
+        "data:read",
+        "viewer",
+        "workspace:viewer",
+        "data.records:read",
+        "view",
+        "https://example.com/auth/service.read",
+    ];
+    for scope in real {
+        assert_eq!(
+            read_scopes(&strings(&[scope])),
+            strings(&[scope]),
+            "{scope} must still be requested"
+        );
+    }
+}
+
 /// The example in RFC 7636, appendix B.
 #[test]
 fn pkce_challenge_matches_the_rfc_example() {

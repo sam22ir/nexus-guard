@@ -458,6 +458,37 @@ impl Raw {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> RawResponse {
+        self.send(method, path, headers, body, false).await
+    }
+
+    /// The same, with the body sent as `Transfer-Encoding: chunked` (no `Content-Length`),
+    /// cut into pieces of `piece` bytes, all in one write.
+    pub async fn request_chunked(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        piece: usize,
+    ) -> RawResponse {
+        let mut wire = Vec::new();
+        for part in body.chunks(piece) {
+            wire.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
+            wire.extend_from_slice(part);
+            wire.extend_from_slice(b"\r\n");
+        }
+        wire.extend_from_slice(b"0\r\n\r\n");
+        self.send(method, path, headers, Some(&wire), true).await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        chunked: bool,
+    ) -> RawResponse {
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
             .await
             .unwrap();
@@ -465,7 +496,9 @@ impl Raw {
         for (k, v) in headers {
             head.push_str(&format!("{k}: {v}\r\n"));
         }
-        if let Some(body) = body {
+        if chunked {
+            head.push_str("transfer-encoding: chunked\r\n");
+        } else if let Some(body) = body {
             head.push_str(&format!("content-length: {}\r\n", body.len()));
         }
         head.push_str("connection: close\r\n\r\n");

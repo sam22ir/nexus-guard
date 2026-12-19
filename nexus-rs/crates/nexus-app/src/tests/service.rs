@@ -67,6 +67,55 @@ fn a_config_folder_override_becomes_one_quoted_environment_assignment() {
     );
 }
 
+/// Final review, R11: systemd gives `$` no meaning in `Environment=`, so `$$` there would be
+/// kept as two characters and the folder would be wrong; in `ExecStart=` it is doubled.
+#[test]
+fn a_dollar_is_doubled_in_exec_start_and_left_alone_in_environment() {
+    let mut s = spec("/opt/$nexus/100%/nexus");
+    s.config_dir = Some(PathBuf::from("/tmp/$HOME/100%/cfg"));
+    let unit = systemd_unit(&s).unwrap();
+    assert!(
+        unit.contains("ExecStart=/opt/$$nexus/100%%/nexus serve\n"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("Environment=\"NEXUS_CONFIG_DIR=/tmp/$HOME/100%%/cfg\"\n"),
+        "{unit}"
+    );
+    assert!(
+        !unit.contains("Environment=\"NEXUS_CONFIG_DIR=/tmp/$$"),
+        "{unit}"
+    );
+}
+
+/// Final review, R12: `cmd /c` expands `%NAME%` even inside quotes, so a percent sign in a
+/// path that goes into that command line is refused; with no config folder there is no
+/// `cmd` and the program path may hold one.
+#[test]
+fn the_windows_task_refuses_a_percent_sign_where_cmd_would_expand_it() {
+    let mut s = spec(r"C:\Program Files\Nexus\nexus.exe");
+    s.config_dir = Some(PathBuf::from(r"D:\cfg\%APPDATA%"));
+    assert_eq!(windows_task_xml(&s), Err(ServiceError::BadPath));
+    s.config_dir = Some(PathBuf::from(r"D:\100%cfg"));
+    assert_eq!(windows_task_xml(&s), Err(ServiceError::BadPath));
+    // The program path is inside the same command line.
+    let mut s = spec(r"C:\100%\nexus.exe");
+    s.config_dir = Some(PathBuf::from(r"D:\cfg"));
+    assert_eq!(windows_task_xml(&s), Err(ServiceError::BadPath));
+    // No config folder: the program is the task's command, no `cmd`, nothing to expand.
+    s.config_dir = None;
+    let xml = windows_task_xml(&s).unwrap();
+    assert!(
+        xml.contains(r"<Command>C:\100%\nexus.exe</Command>"),
+        "{xml}"
+    );
+    // The other generators do not care about a percent sign in a Windows path.
+    let mut s = spec("/opt/n/nexus");
+    s.config_dir = Some(PathBuf::from("/tmp/100%"));
+    assert!(systemd_unit(&s).is_ok());
+    assert!(launchd_plist(&s).is_ok());
+}
+
 #[test]
 fn a_path_with_a_line_break_is_refused_by_every_generator() {
     let bad = spec("/x/ne\nxus");

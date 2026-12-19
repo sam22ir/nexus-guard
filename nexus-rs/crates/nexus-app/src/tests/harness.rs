@@ -161,9 +161,11 @@ impl Harness {
         }
     }
 
-    /// Deliver results until `done` is true. Panics after five seconds.
+    /// Deliver results until `done` is true. It returns the moment the condition holds; the
+    /// limit is only how long a loaded machine (a busy Windows runner) gets before this is
+    /// called a failure, so it is generous. Panics after thirty seconds.
     pub async fn until(&mut self, what: &str, done: impl Fn(&Model) -> bool) {
-        let give_up = tokio::time::Instant::now() + Duration::from_secs(5);
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(30);
         while !done(&self.model) {
             let wait = give_up.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(wait, self.rx.recv()).await {
@@ -173,10 +175,11 @@ impl Harness {
         }
     }
 
-    /// Deliver results until nothing more arrives for a short while.
+    /// Deliver results until nothing more arrives for a while (a second: a loaded machine
+    /// can leave a gap that a shorter wait would take for the end).
     pub async fn settle(&mut self) {
         while let Ok(Some(msg)) =
-            tokio::time::timeout(Duration::from_millis(250), self.rx.recv()).await
+            tokio::time::timeout(Duration::from_millis(1000), self.rx.recv()).await
         {
             self.send(msg);
         }
@@ -184,7 +187,7 @@ impl Harness {
 
     /// The links the app has opened so far, waiting a moment for any still on their way.
     pub async fn opened(&self, at_least: usize) -> Vec<String> {
-        for _ in 0..100 {
+        for _ in 0..1500 {
             let now = self.opener.opened.lock().unwrap().clone();
             if now.len() >= at_least {
                 return now;

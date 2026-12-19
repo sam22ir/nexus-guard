@@ -2,10 +2,16 @@
 //!
 //! Every endpoint a service tells Nexus about (the issuer, the registration, authorization
 //! and token endpoints) goes through here before anything is sent to it: https only, the
-//! normal port, a public-looking host name (never an IP address or an address on the
-//! user's own network), no user name or fragment. The endpoints must also sit on the
-//! issuer's host, so a service cannot send the user to one server and the token somewhere
-//! else.
+//! normal port, a host name that looks public (never an IP address, `localhost`, a name
+//! with no dot or a private suffix such as `.local`), no user name or fragment. The
+//! endpoints must also sit on the issuer's host, so a service cannot send the user to one
+//! server and the token somewhere else.
+//!
+//! The check is on the shape of the name. It does not resolve DNS, so a name that points at
+//! a private address (for example `127-0-0-1.nip.io`) passes. That is an accepted risk
+//! (`SECURITY.md`): only the control panel can add a service, a sign-in is needed before
+//! anything is sent, and `fits_address` in `nexus-core` stops a saved sign-in being
+//! re-pointed.
 //!
 //! Tests that need a plain-http fake on 127.0.0.1 build the client with
 //! [`AuthClient::with_overrides`](crate::AuthClient::with_overrides), which names exactly

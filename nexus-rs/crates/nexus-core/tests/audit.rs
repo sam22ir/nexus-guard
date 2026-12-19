@@ -189,3 +189,29 @@ fn concurrent_appends_each_land_as_one_whole_line() {
     });
     assert_eq!(log.read_all().len(), 100);
 }
+
+/// Audit finding F41 (a byte slice that could panic on a multi-byte character): the caps count
+/// characters, so text made only of two-, three- and four-byte characters is cut between
+/// characters and the line stays valid.
+#[test]
+fn multi_byte_text_is_capped_by_characters_and_never_panics() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(&dir, 1 << 20);
+    for unit in ["é", "日", "😀", "e\u{301}"] {
+        let mut r = record(&unit.repeat(1000));
+        r.agent = unit.repeat(1000);
+        r.service = unit.repeat(1000);
+        r.account = Some(unit.repeat(1000));
+        log.append(&r).unwrap();
+    }
+    let entries = log.read_all();
+    assert_eq!(entries.len(), 4);
+    for entry in &entries {
+        for text in [&entry.agent, &entry.service, &entry.operation] {
+            assert!(text.chars().count() <= 256, "{}", text.chars().count());
+            assert!(!text.is_empty());
+        }
+    }
+    let text = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+    assert_eq!(text.lines().count(), 4);
+}

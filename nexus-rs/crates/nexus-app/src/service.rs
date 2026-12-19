@@ -51,14 +51,15 @@ pub struct ServiceSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceError {
-    /// A path that cannot be written into a service file (a line break or control
-    /// character in it).
+    /// A path that cannot be written into a service file: a line break or control
+    /// character in it, or, for the Windows task that has to start `cmd`, a `%` (`cmd`
+    /// expands `%NAME%` even inside quotes, so the path would turn into something else).
     BadPath,
 }
 
 impl std::fmt::Display for ServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The program's path contains a line break or control character, so it cannot be set up as a login service.")
+        f.write_str("The program's or config folder's path contains a line break or control character (or, on Windows, a percent sign), so it cannot be set up as a login service.")
     }
 }
 
@@ -74,15 +75,17 @@ fn plain_path(path: &Path) -> Result<String, ServiceError> {
 
 // ---- systemd ---------------------------------------------------------------------------
 
-/// Escape for inside double quotes in a unit file: `\` and `"` get a backslash, `%` is
-/// doubled (unit specifiers) and `$` is doubled (variable expansion).
-fn systemd_escape(text: &str) -> String {
+/// Escape for inside double quotes in a unit file: `\` and `"` get a backslash and `%` is
+/// doubled (unit specifiers, expanded in every setting). `$` is doubled too when
+/// `variables` is set, which is right in `ExecStart=` (where `$NAME` expands) and wrong in
+/// `Environment=`, where `$` has no special meaning and `$$` would be kept as two.
+fn systemd_escape(text: &str, variables: bool) -> String {
     text.chars()
         .flat_map(|c| match c {
             '\\' => vec!['\\', '\\'],
             '"' => vec!['\\', '"'],
             '%' => vec!['%', '%'],
-            '$' => vec!['$', '$'],
+            '$' if variables => vec!['$', '$'],
             other => vec![other],
         })
         .collect()
@@ -90,7 +93,7 @@ fn systemd_escape(text: &str) -> String {
 
 /// One word of an `ExecStart=` line: quoted only when it needs to be.
 fn systemd_word(text: &str) -> String {
-    let escaped = systemd_escape(text);
+    let escaped = systemd_escape(text, true);
     let needs_quotes = text.is_empty()
         || text
             .chars()
@@ -112,8 +115,12 @@ pub fn systemd_unit(spec: &ServiceSpec) -> Result<String, ServiceError> {
     let _ = writeln!(unit, "ExecStart={} serve", systemd_word(&exe));
     if let Some(dir) = &spec.config_dir {
         let assignment = format!("NEXUS_CONFIG_DIR={}", plain_path(dir)?);
-        // The whole assignment is one quoted word.
-        let _ = writeln!(unit, "Environment=\"{}\"", systemd_escape(&assignment));
+        // The whole assignment is one quoted word. `$` is left alone: it means nothing here.
+        let _ = writeln!(
+            unit,
+            "Environment=\"{}\"",
+            systemd_escape(&assignment, false)
+        );
     }
     unit.push_str("Restart=on-failure\n");
     unit.push_str("RestartSec=5\n");
@@ -182,16 +189,21 @@ pub fn launchd_plist(spec: &ServiceSpec) -> Result<String, ServiceError> {
 pub fn windows_task_xml(spec: &ServiceSpec) -> Result<String, ServiceError> {
     let exe = plain_path(&spec.exe)?;
     // With a config folder to pass on, the task starts `cmd /c "set X=Y && "exe" serve"`:
-    // a task action has no environment of its own.
+    // a task action has no environment of its own. `cmd` expands `%NAME%` even inside
+    // quotes and nothing escapes that reliably, so a `%` in either path is refused (without
+    // a config folder the program is started directly and a `%` is fine).
     let (command, arguments) = match &spec.config_dir {
         None => (exe.clone(), "serve".to_string()),
-        Some(dir) => (
-            "cmd.exe".to_string(),
-            format!(
-                "/c \"set \"NEXUS_CONFIG_DIR={}\" && \"{exe}\" serve\"",
-                plain_path(dir)?
-            ),
-        ),
+        Some(dir) => {
+            let dir = plain_path(dir)?;
+            if dir.contains('%') || exe.contains('%') {
+                return Err(ServiceError::BadPath);
+            }
+            (
+                "cmd.exe".to_string(),
+                format!("/c \"set \"NEXUS_CONFIG_DIR={dir}\" && \"{exe}\" serve\""),
+            )
+        }
     };
     let user = spec
         .windows_user

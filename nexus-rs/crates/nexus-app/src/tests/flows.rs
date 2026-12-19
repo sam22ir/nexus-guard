@@ -461,7 +461,7 @@ async fn the_theme_is_saved_and_a_damaged_settings_file_means_defaults() {
     // The save runs on a blocking thread and sends nothing back, so wait for the file
     // itself (a fixed pause failed on a busy machine).
     async fn saved(h: &Harness, theme: ThemePref) {
-        for _ in 0..250 {
+        for _ in 0..1500 {
             if h.backend.load_prefs().theme == theme {
                 return;
             }
@@ -494,7 +494,7 @@ async fn the_server_status_follows_local_server_json_and_healthz() {
     use std::net::TcpListener;
 
     let h = Harness::new();
-    let timeout = Duration::from_millis(500);
+    let timeout = Duration::from_secs(5);
     assert_eq!(server::probe(&h.paths, timeout), ServerStatus::NotSetUp);
     assert!(
         !h.paths.dir().join("local-server.json").exists(),

@@ -94,7 +94,7 @@ All three requirements hold in `rmcp` 3.16.0 (read in the crate source, not the 
 
 Chosen, with these terms:
 
-- Resolved and pinned: `rmcp = "=3.16.0"` (3.12.1 to 3.16.0 shipped in about two weeks, so no floating version for a security boundary). Features: `server`, `client`, `transport-streamable-http-server`, `transport-streamable-http-client-reqwest`, `reqwest-tls-no-provider`; default features off. MSRV is 1.88, the same as the workspace.
+- Resolved and pinned: `rmcp = "=3.16.0"` (3.12.1 to 3.16.0 shipped in about two weeks, so no floating version for a security boundary). Features: `server`, `client`, `transport-streamable-http-server`, `transport-streamable-http-client-reqwest`, `reqwest-tls-no-provider`; default features off. MSRV is 1.89, the same as the workspace (it was 1.88 until the final review found that `aes 0.9.3`, in the Linux keychain build, needs 1.89; CI now checks the declared minimum).
 - TLS is `rustls` on the `ring` provider, installed once at start (`reqwest` 0.13 `rustls-no-provider`). The default `aws-lc-rs` provider is not in the tree, so no build needs NASM or CMake on Windows. `ring`'s default provider is marked deprecated by `rustls` because it lacks post-quantum key exchange; acceptable for now, revisit when `rustls` offers a supported `ring` path.
 - The handler is hand-written (`ServerHandler::list_tools` and `call_tool`), not the `#[tool_router]` macro, so `tools/list` returns exactly the three dotted tools while the underscore and `<service>__<tool>` names stay callable.
 - `nexus-core`'s `Gateway` and `Provider` stay synchronous (no change to M1's tests). The server runs each call with `spawn_blocking`; `UpstreamProvider` runs the async client with `Handle::block_on`, which is allowed on a blocking-pool thread.
@@ -150,7 +150,7 @@ No agent was found that cannot send a header. If one turns up (Cursor is the onl
 
 ### Not verified in M2
 
-- macOS and Windows CI: the new steps ran on Linux only; the 3-OS matrix has not run on this branch.
+- macOS and Windows CI: the new steps ran on Linux only when this was written. Since then the three-system matrix has run: it passed on PR #33 (head `c167534`).
 - Cursor's header config (see the table).
 - The GitHub read allowlist (19) was not re-checked against the live `tools/list`; GitHub's and Supabase's live lists need an authenticated session; `docs/m3-manual-test.md` section E does the comparison (`m3 tools`).
 - Supabase's live `tools/list` (401 without OAuth). The 14-tool allowlist rests on the source at the pinned commit and on the tool annotations there.
@@ -174,7 +174,7 @@ Built in a new crate, `nexus-auth`, so `nexus-core` keeps no network code. Core 
 
 ### What was built
 
-- **Generic MCP OAuth** (`discovery`, `exchange`, `refresh`, `client`): RFC 9728 protected-resource metadata, RFC 8414 server metadata, dynamic client registration (RFC 7591), PKCE S256, `resource` (RFC 8707) on the authorization, exchange and refresh requests. Read scopes only, picked from what the server advertises; `offline_access` is added when it is advertised.
+- **Generic MCP OAuth** (`discovery`, `exchange`, `refresh`, `client`): RFC 9728 protected-resource metadata, RFC 8414 server metadata, dynamic client registration (RFC 7591), PKCE S256, `resource` (RFC 8707) on the authorization, exchange and refresh requests. Scopes whose names say read or view, picked from what the server advertises (best effort: a deny-list of write-like words plus a wildcard refusal, not a boundary; see `SECURITY.md`); `offline_access` is added when it is advertised.
 - **Loopback listener** (`callback`): 127.0.0.1, ephemeral port, path `/oauth/callback`. Anything that is not a `GET` with the right path, a loopback `Host` and the right `state` is answered and ignored, and the wait continues; a stray or half-open connection cannot end it. One use: the port closes on the first valid callback. Fixed response text, `no-store`, `no-referrer`, a CSP; the code and state are never echoed.
 - **GitHub device code** (`device`): the server's interval, +5 s for good on `slow_down` (or the server's larger interval), the code's lifetime, three failed polls in a row end it, cancel at once. The verification address must be on github.com.
 - **Token storage and refresh** (`tokens`, `refresh`, `finish`): one JSON record under `account:<service>:<account_id>` (`access_token`, `refresh_token`, `expires_at`, `token_endpoint`, `client_id`, `auth_method`, `resource`, `scope`), the shape `nexus_mcp::upstream::bearer_token` already reads. `TokenRefresher` implements the gateway hook: refresh when due (120 s margin), refresh once on a 401 and retry once, and a second failure is `block { revoked: true }`. A per-key lock plus a keychain re-read inside it means two calls that hit a 401 together refresh once (the refresh token rotates, so a second use would fail). `invalid_grant` and its relatives are `Revoked`; a network error or a 5xx is `Failed` and is not reported as a revoked sign-in.
@@ -191,7 +191,7 @@ Built in a new crate, `nexus-auth`, so `nexus-core` keeps no network code. Core 
 | No timeouts | Every request has one. |
 | `expires_in` overflow | Saturating; clamped to ten years; negative, non-numeric or missing means "no expiry known". |
 | `state` compared with `==` | Constant time. |
-| `Debug` on token structs | None of the secret-holding types implement `Debug` or `Display`, enforced by a compile-time test that fails if one gains it. Error text is fixed wording and never repeats a provider's own words. |
+| `Debug` on token structs | None of the secret-holding types implement `Debug` or `Display`, enforced by a compile-time test that fails if one gains it. Nexus's own error text is fixed wording by case (never the address or query, never a path); a provider's tool output, including its own tool error text, is passed on with the token redacted, and a JSON-RPC error from the service shows its code only. |
 | Listener ended by the first request | See above. |
 
 ### Supabase and the publishable key (decided)
@@ -208,7 +208,7 @@ Supabase goes through the generic code with its fixed addresses (authorization a
 
 ### Not verified in M3
 
-Everything that needs a real provider: real discovery documents for the 24 services, Supabase's registration endpoint, GitHub's token lifetime and refresh, the live `tools/list` for GitHub and Supabase (the allowlist checks in M2), and a real browser landing on the loopback page. `docs/m3-manual-test.md` has the steps. CI on macOS and Windows has not run on this branch either.
+Everything that needs a real provider: real discovery documents for the 24 services, Supabase's registration endpoint, GitHub's token lifetime and refresh, the live `tools/list` for GitHub and Supabase (the allowlist checks in M2), and a real browser landing on the loopback page. `docs/m3-manual-test.md` has the steps. CI runs fmt, clippy and the tests on Linux, macOS and Windows and is green on all three (checked in the final review, 2026-12-19; see "Final review" below).
 
 ## M4 decisions (2026-12-18)
 
@@ -499,6 +499,18 @@ Not yet checked: typing in the search boxes, the filter buttons, save and remove
 - `rmcp` or any MCP crate may lag the MCP spec; the surface we need is small enough to hand-roll.
 - Each of the 24 remote services signs in differently; budget time per service, and treat services outside `services.json` as display-only until added.
 
+## Final review (2026-12-19)
+
+A fresh-eyes review of master `bfaf9ac` found 0 High, 2 Medium and 10 Low (R1 to R12; the table is in `docs/audit-closure.md`, "Final review"). CI was green on Linux, macOS and Windows. Fixed on the branch `rust-review-fixes`; decisions that shape later work:
+
+- **Provider words (R2).** Nexus's own transport and protocol errors use fixed wording by case and never the address, the query or the client library's text. What a provider's tool returns, including its own tool error text (`isError`), is the tool's output and is passed on with the token redacted. A JSON-RPC error shows its code only.
+- **Scopes (R1).** The read-scope filter is a deny-list. The claim is now "scopes whose names say read or view, minus write-like names and wildcards", best effort. The boundary is the gateway's annotation rule and the keychain; the person reads the consent screen.
+- **Keychain records (R3).** The Windows credential store refuses a value over 1280 UTF-16 characters and a real token record is about 1500. `ChunkedSecretStore` (`nexus-core/src/secrets.rs`) keeps a record that fits in one entry exactly as before and stores a bigger one as chunks of at most 1000 characters: a header `nexus-chunked-v1:<set>:<chunks>:<length>` at the key, chunks at `key#a1`, `key#a2`, ... or `key#b1`, ... A new record goes to the set the header does not use and the header is switched last, so a write that fails part way leaves the old record whole and readable; a read with a missing chunk or the wrong length is an error, never part of a secret.
+- **Accepted, documented in `SECURITY.md`:** address checks look at the shape of the name (R5), redaction is exact-string (R6), the agent name in Activity is self-reported (R8), `safe-writes` does not expire (audit F12).
+- **MSRV (R4).** 1.89, with a CI job on the declared minimum.
+
+On PR #33 (head `c167534`) the `msrv` job ran rustc 1.89.0 and passed, and the test jobs on Linux, macOS and Windows (fmt, clippy and tests) passed. Not verified: the chunked keychain on a real Windows machine (`docs/m3-manual-test.md`, E2), and anything committed after `c167534` until CI runs on it.
+
 ## Open items carried forward
 
 Each milestone runs in a fresh session, so anything not written here is lost. Update this list as items close.
@@ -517,3 +529,4 @@ Each milestone runs in a fresh session, so anything not written here is lost. Up
 - **M6 → next code work:** the MISSING rows of `docs/parity-checklist.md` still open after M7: M-3 update download, M-5 installers and signing, M-6 diff view. Also the website: rewrite it for v1, remove the stale `release.json` and real project names, redeploy, confirm the worker change, and fix its npm advisories (`docs/audit-closure.md`, F87).
 - **M7 (closed in code, open in the field):** user-added services, revoking at the provider and the icon are built and tested with fakes (see "M7 decisions"). Still open: run section G of `docs/m3-manual-test.md` with real accounts to find which services really revoke; add a service against a real MCP server and sign in; see the icon on Wayland, macOS and Windows and build `build.rs` on Windows (CI is the first run); the five `cargo audit` warnings wait for iced and `keyring`. Not built, small: Reset does not revoke; accounts signed in before M7 have no saved revocation address until they sign in again; the revoke notices have no screenshots.
 - **Anytime:** a remote `execute` opens two upstream sessions per call; reuse them if it shows up in practice.
+- **Final review (closed in code, open in the field):** R1 to R12 are fixed or accepted (see "Final review"). Still open: a Windows tester signs in to a service with long tokens (`docs/m3-manual-test.md`, E2) and the first CI run of the `msrv` job.

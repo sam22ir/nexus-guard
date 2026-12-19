@@ -231,7 +231,7 @@ async fn the_codes_lifetime_ends_the_wait() {
         .begin_device_sign_in(&github(), CLIENT_ID)
         .await
         .unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(3), sign_in.wait())
+    let result = tokio::time::timeout(Duration::from_secs(30), sign_in.wait())
         .await
         .expect("it gave up");
     assert_eq!(err(result), AuthError::Expired);
@@ -240,7 +240,7 @@ async fn the_codes_lifetime_ends_the_wait() {
 #[tokio::test]
 async fn cancel_stops_polling_at_once() {
     let fake = Fake::start().await;
-    fake.configure(|c| c.device_interval = 100); // 1 s between polls
+    fake.configure(|c| c.device_interval = 1000); // 10 s between polls
     let client = fake.client();
     let sign_in = client
         .begin_device_sign_in(&github(), CLIENT_ID)
@@ -250,7 +250,7 @@ async fn cancel_stops_polling_at_once() {
     let wait = tokio::spawn(sign_in.wait());
     tokio::time::sleep(Duration::from_millis(50)).await;
     cancel.cancel();
-    let result = tokio::time::timeout(Duration::from_millis(500), wait)
+    let result = tokio::time::timeout(Duration::from_secs(5), wait)
         .await
         .expect("cancel ends the wait promptly")
         .unwrap();

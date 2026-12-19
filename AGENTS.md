@@ -36,11 +36,11 @@ CI (`.github/workflows/ci.yml`) runs fmt, clippy with warnings denied, and the t
 
 ## Coding style
 
-- Rust 2024, `rust-version` 1.88, `unsafe_code = "forbid"` for the whole workspace. Use the existing `rustfmt` style; two spaces in Markdown; kebab-case for new documentation files.
+- Rust 2024, `rust-version` 1.89, `unsafe_code = "forbid"` for the whole workspace. Use the existing `rustfmt` style; two spaces in Markdown; kebab-case for new documentation files.
 - iced is pinned to 0.14.0 with the software renderer (`tiny-skia`) only. Do not enable `wgpu`.
 - Keep security decisions in `nexus-core` (`policy`, `gateway`) and `nexus-auth` (`policy`). The UI shows decisions; it never makes them or copies the rules.
 - Decisions are `allow` or `block`. There is no approval step.
-- No secret-holding type prints its value: the types in `nexus-auth` have neither `Debug` nor `Display` (a compile-time test enforces it), and `Secret` in `nexus-core` prints `[redacted]`. Error text is fixed wording that never repeats a provider's own words, a path, a token or an address with a query.
+- No secret-holding type prints its value: the types in `nexus-auth` have neither `Debug` nor `Display` (a compile-time test enforces it), and `Secret` in `nexus-core` prints `[redacted]`. Nexus's own error text (transport and protocol errors) is fixed wording chosen by case that never repeats a path, a token, the client library's words or an address with a query; a provider's tool output, including its own tool error text (`isError`), is passed on with the token redacted.
 
 ## Testing rules
 

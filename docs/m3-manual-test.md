@@ -6,7 +6,7 @@ Nothing here needs the iced app (M4). A small command-line harness stands in for
 
 ## Before you start
 
-- Use throwaway or low-stakes accounts. Sign-in only asks for read scopes, but a bug could still send a token somewhere it should not go.
+- Use throwaway or low-stakes accounts. Sign-in asks only for scopes whose names say read or view (best effort: scope names are the provider's), but a bug could still send a token somewhere it should not go.
 - The harness refuses to run unless `NEXUS_CONFIG_DIR` is set, and it keeps credentials in its own keychain service, `com.nexusguard.m3-manual-test`. It does not touch your real Nexus accounts or the `com.nexusguard.app` keychain entries used by `nexus serve`.
 - It prints addresses, account names, expiry times and tool names. It never prints a token, code or verifier. If you ever see one in its output, that is a bug: stop and report it.
 - Linux needs a running secret service (GNOME Keyring or KWallet) for the keychain. macOS and Windows use the system keychain.
@@ -28,14 +28,14 @@ Pick one service that supports dynamic client registration. Linear (`https://mcp
 2. The harness prints an address and waits. Open it in a browser and approve.
 3. The browser lands on a plain Nexus page ("Nexus received the sign-in. You can close this tab and go back to Nexus."). The page must not show the code or state, and the address bar will show `http://127.0.0.1:<port>/oauth/callback?...`.
 4. The harness prints `Signed in: linear/work (id acc_...)` and a token line: expiry, `refresh token: yes|no`, scope, token endpoint.
-5. **Note which scopes were requested at sign-in.** Write down, for each service you try, the `scope=` in the address from step 2 (what Nexus asked for) and the `scope` in the token line (what the provider granted), and compare them with the service's own consent page. Keep both with the service's name in your notes (and in `docs/v1-rust-plan.md` if a service surprises you). Every scope must be a read scope; a write word in either one is a bug in `read_scopes` (`nexus-auth/src/discovery.rs`), not something to accept.
+5. **Note which scopes were requested at sign-in.** Write down, for each service you try, the `scope=` in the address from step 2 (what Nexus asked for) and the `scope` in the token line (what the provider granted), and compare them with the service's own consent page. Keep both with the service's name in your notes (and in `docs/v1-rust-plan.md` if a service surprises you). Every scope Nexus asked for must be one whose name says read or view; a write-like word in either one means `read_scopes` (`nexus-auth/src/discovery.rs`) needs the word added, not something to accept. Read the provider's consent screen too: scope names are the provider's and the filter cannot be complete.
 
 Look for:
 
 | What | Good | If not |
 |---|---|---|
 | Sign-in address | starts with the service's own https auth host; has `code_challenge_method=S256`, a `resource=` equal to the service's MCP address, a `state` | A different host, no `S256`, or no `resource` means discovery or the URL builder is wrong |
-| Scope shown | read scopes only (`read`, or the service's read scope) | A write scope was requested: the scope choice in `nexus-auth/src/client.rs` is wrong; remove the account at the provider |
+| Scope shown | only scopes whose names say read or view (`read`, or the service's read scope), and what the consent screen says matches | A write scope was requested: the scope choice in `nexus-auth/src/client.rs` is wrong; remove the account at the provider |
 | Page after approval | Nexus page, status 200 | "This is not the sign-in Nexus is waiting for" or blank: the callback listener or redirect URI is wrong; check the provider accepted `http://127.0.0.1:<port>/oauth/callback` as a redirect |
 | `refresh token: no` | acceptable only if the service never issues one (Nexus then asks you to sign in again at expiry) | If the service documents refresh tokens, `offline_access` was not requested or not granted |
 | Refused with "address" or "host" text | The service's discovery named an auth server on another host. Nexus refuses that on purpose (every endpoint must be on the issuer's host). Record the service and what it returned; this is the design question noted in the plan, not a crash | |
@@ -98,6 +98,17 @@ These close the two "not verified in M2" items in the plan.
 3. `m3 tools linear work` (or the service from A): the kinds shown (`read`, `write`, `destructive/unlabelled`) come from the service's own annotations. Check a few against what the tool really does. `destructive/unlabelled` means the service did not say, and Nexus blocks it.
 
 Copy the output of 1 and 2 into `docs/v1-rust-plan.md` under the allowlist notes, with the date.
+
+## E2. Long tokens on a Windows keychain
+
+The Windows Credential Manager refuses a value over 1280 UTF-16 characters (2560 bytes), and a real token record (JWT access and refresh tokens as JSON) is about 1500. Nexus saves a record that big as several keychain entries (`nexus-core/src/secrets.rs`, `ChunkedSecretStore`). Linux and macOS tests cannot show that the real Windows store accepts the chunks, so a Windows tester must:
+
+1. Sign in to a service whose tokens are long (any of the 24 that issues JWTs; try more than one). Sign-in must finish with "Signed in", not "The system keychain refused the request."
+2. Run `m3 tools <service> <label>`: the tool list must come back (the token was read back whole).
+3. Run `m3 refresh <service> <label>` and `m3 tools` again: the replaced record must read back too.
+4. Open Credential Manager, Windows Credentials: under `com.nexusguard.m3-manual-test` there are entries named `account:<service>:<id>` plus `…#a1`, `…#a2`, and so on (or `#b1`, `#b2` after a refresh). Never `#a` and `#b` entries together for one account.
+5. `m3 remove <service> <label>`: every one of those entries must be gone.
+6. Run the ignored keychain test once: `cargo test -p nexus-core --test secrets -- --ignored` (it writes 2 KB and 4 KB records to the `nexus-core-test` service and deletes them).
 
 ## F. After
 
