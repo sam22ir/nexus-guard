@@ -499,6 +499,18 @@ Not yet checked: typing in the search boxes, the filter buttons, save and remove
 - `rmcp` or any MCP crate may lag the MCP spec; the surface we need is small enough to hand-roll.
 - Each of the 24 remote services signs in differently; budget time per service, and treat services outside `services.json` as display-only until added.
 
+## Final review (2026-12-19)
+
+A fresh-eyes review of master `bfaf9ac` found 0 High, 2 Medium and 10 Low (R1 to R12; the table is in `docs/audit-closure.md`, "Final review"). CI was green on Linux, macOS and Windows. Fixed on the branch `rust-review-fixes`; decisions that shape later work:
+
+- **Provider words (R2).** Nexus's own transport and protocol errors use fixed wording by case and never the address, the query or the client library's text. What a provider's tool returns, including its own tool error text (`isError`), is the tool's output and is passed on with the token redacted. A JSON-RPC error shows its code only.
+- **Scopes (R1).** The read-scope filter is a deny-list. The claim is now "scopes whose names say read or view, minus write-like names and wildcards", best effort. The boundary is the gateway's annotation rule and the keychain; the person reads the consent screen.
+- **Keychain records (R3).** The Windows credential store refuses a value over 1280 UTF-16 characters and a real token record is about 1500. `ChunkedSecretStore` (`nexus-core/src/secrets.rs`) keeps a record that fits in one entry exactly as before and stores a bigger one as chunks of at most 1000 characters: a header `nexus-chunked-v1:<set>:<chunks>:<length>` at the key, chunks at `key#a1`, `key#a2`, ... or `key#b1`, ... A new record goes to the set the header does not use and the header is switched last, so a write that fails part way leaves the old record whole and readable; a read with a missing chunk or the wrong length is an error, never part of a secret.
+- **Accepted, documented in `SECURITY.md`:** address checks look at the shape of the name (R5), redaction is exact-string (R6), the agent name in Activity is self-reported (R8), `safe-writes` does not expire (audit F12).
+- **MSRV (R4).** 1.89, with a CI job on the declared minimum.
+
+Not verified: the chunked keychain on a real Windows machine (`docs/m3-manual-test.md`, E2); the `msrv` job and clippy on macOS and Windows for the new code, until CI runs on the pull request.
+
 ## Open items carried forward
 
 Each milestone runs in a fresh session, so anything not written here is lost. Update this list as items close.
@@ -517,3 +529,4 @@ Each milestone runs in a fresh session, so anything not written here is lost. Up
 - **M6 → next code work:** the MISSING rows of `docs/parity-checklist.md` still open after M7: M-3 update download, M-5 installers and signing, M-6 diff view. Also the website: rewrite it for v1, remove the stale `release.json` and real project names, redeploy, confirm the worker change, and fix its npm advisories (`docs/audit-closure.md`, F87).
 - **M7 (closed in code, open in the field):** user-added services, revoking at the provider and the icon are built and tested with fakes (see "M7 decisions"). Still open: run section G of `docs/m3-manual-test.md` with real accounts to find which services really revoke; add a service against a real MCP server and sign in; see the icon on Wayland, macOS and Windows and build `build.rs` on Windows (CI is the first run); the five `cargo audit` warnings wait for iced and `keyring`. Not built, small: Reset does not revoke; accounts signed in before M7 have no saved revocation address until they sign in again; the revoke notices have no screenshots.
 - **Anytime:** a remote `execute` opens two upstream sessions per call; reuse them if it shows up in practice.
+- **Final review (closed in code, open in the field):** R1 to R12 are fixed or accepted (see "Final review"). Still open: a Windows tester signs in to a service with long tokens (`docs/m3-manual-test.md`, E2) and the first CI run of the `msrv` job.
