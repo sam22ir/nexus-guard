@@ -4,11 +4,14 @@
 //! Every decision is `allow` or `block`; there is no approval step because nothing could
 //! resolve one. A block carries a reason an agent can relay to the user.
 //!
-//! - Reads allow.
-//! - A write allows only when the account is in `safe-writes` mode.
-//! - Destructive, unlabelled, unknown and sensitive operations never allow.
-//! - Native Supabase and GitHub are allowlist-only: anything not named blocks in every
+//! - Native Supabase and GitHub are allowlist-only: only the fixed read tools allow, and
+//!   anything else (destructive, unlabelled, unknown or sensitive by name) blocks in every
 //!   mode, so switching an account to safe-writes changes nothing for them.
+//! - Remote services follow the service's own annotations (`readOnlyHint`,
+//!   `destructiveHint`), not the tool's name: a read allows, a write allows only when the
+//!   account is in `safe-writes` mode, and a destructive or unannotated tool never
+//!   allows. A tool the service labels read-only runs whatever it is called (the accepted
+//!   annotation-trust risk in `SECURITY.md`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

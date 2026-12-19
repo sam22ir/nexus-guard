@@ -187,6 +187,14 @@ pub fn resource_matches(service: &Url, advertised: &str) -> bool {
 
 /// An address Nexus will send a sign-in to: https, normal port, a public-looking host
 /// name, nothing smuggled in the URL. Ported from `isSafeServiceUrl`.
+///
+/// This looks at the shape of the name and resolves nothing: it refuses `http`, a port, a
+/// user name or password, a fragment, any IP address in any spelling, `localhost`, a name
+/// with no dot and the usual private suffixes (`.local`, `.internal`, `.lan`, ...). A name
+/// that merely points at a private address (for example `127-0-0-1.nip.io`) passes. That is
+/// an accepted risk (`SECURITY.md`): only the control panel can add a service, a sign-in is
+/// needed before anything is sent, and `fits_address` in the gateway stops a saved sign-in being
+/// re-pointed.
 pub fn is_safe_service_url(raw: &str) -> bool {
     let Ok(url) = Url::parse(raw.trim()) else {
         return false;
