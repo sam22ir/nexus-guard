@@ -99,6 +99,17 @@ These close the two "not verified in M2" items in the plan.
 
 Copy the output of 1 and 2 into `docs/v1-rust-plan.md` under the allowlist notes, with the date.
 
+## E2. Long tokens on a Windows keychain
+
+The Windows Credential Manager refuses a value over 1280 UTF-16 characters (2560 bytes), and a real token record (JWT access and refresh tokens as JSON) is about 1500. Nexus saves a record that big as several keychain entries (`nexus-core/src/secrets.rs`, `ChunkedSecretStore`). Linux and macOS tests cannot show that the real Windows store accepts the chunks, so a Windows tester must:
+
+1. Sign in to a service whose tokens are long (any of the 24 that issues JWTs; try more than one). Sign-in must finish with "Signed in", not "The system keychain refused the request."
+2. Run `m3 tools <service> <label>`: the tool list must come back (the token was read back whole).
+3. Run `m3 refresh <service> <label>` and `m3 tools` again: the replaced record must read back too.
+4. Open Credential Manager, Windows Credentials: under `com.nexusguard.m3-manual-test` there are entries named `account:<service>:<id>` plus `…#a1`, `…#a2`, and so on (or `#b1`, `#b2` after a refresh). Never `#a` and `#b` entries together for one account.
+5. `m3 remove <service> <label>`: every one of those entries must be gone.
+6. Run the ignored keychain test once: `cargo test -p nexus-core --test secrets -- --ignored` (it writes 2 KB and 4 KB records to the `nexus-core-test` service and deletes them).
+
 ## F. After
 
 ```sh

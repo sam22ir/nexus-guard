@@ -5,6 +5,12 @@
 //!
 //! Nothing here derives `Debug` on a type that holds a secret, and [`Secret`] prints as
 //! `Secret([redacted])`, so a stray `{:?}` in a log line cannot leak a token.
+//!
+//! One keychain entry holds at most 1280 UTF-16 characters on Windows (the Credential
+//! Manager's 2560 bytes), and a real token record (JWT access and refresh tokens as JSON)
+//! is about 1500. [`ChunkedSecretStore`] therefore stores a record that does not fit as
+//! several entries; see its docs for the format. [`KeyringSecretStore`] uses it on every
+//! system, so the format is the same everywhere.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -153,11 +159,250 @@ impl SecretStore for MemorySecretStore {
     }
 }
 
+// ---- records too big for one keychain entry ------------------------------------------
+
+/// The most one keychain entry can hold on every supported system, counted in UTF-16 code
+/// units: the Windows Credential Manager refuses a password over 2560 bytes. A record up
+/// to this size is stored as one entry, exactly as before chunking existed.
+pub const ENTRY_LIMIT_UNITS: usize = 1280;
+
+/// The size of one chunk: well under [`ENTRY_LIMIT_UNITS`].
+const CHUNK_UNITS: usize = 1000;
+
+/// The most chunks one record may use (64,000 characters, far above any token record).
+const MAX_CHUNKS: usize = 64;
+
+/// The start of a header entry. A value that starts with it is always stored as a chunked
+/// record, so a plain value is never mistaken for a header.
+const HEADER_PREFIX: &str = "nexus-chunked-v1:";
+
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The text a reader gets when a chunked record cannot be put back together. Fixed; it
+/// never repeats any part of the record.
+fn unreadable() -> SecretError {
+    SecretError::new("The saved sign-in could not be read. Sign in to this account again.")
+}
+
+/// A record is written to one of two sets of chunk entries, `key#a1`, `key#a2`, ... or
+/// `key#b1`, ..., and the header entry names the set that is current. A new record goes to
+/// the other set, so the old one stays whole until the header is switched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    fn other(self) -> Slot {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+
+    fn tag(self) -> char {
+        match self {
+            Slot::A => 'a',
+            Slot::B => 'b',
+        }
+    }
+}
+
+fn chunk_name(key: &str, slot: Slot, number: usize) -> String {
+    format!("{key}#{}{number}", slot.tag())
+}
+
+/// The first entry of a chunked record: where the chunks are, how many, and the length of
+/// the whole record, so a reader can refuse a record that is not all there.
+struct Header {
+    slot: Slot,
+    chunks: usize,
+    units: usize,
+}
+
+impl Header {
+    fn encode(&self) -> String {
+        format!(
+            "{HEADER_PREFIX}{}:{}:{}",
+            self.slot.tag(),
+            self.chunks,
+            self.units
+        )
+    }
+
+    fn parse(raw: &str) -> Option<Header> {
+        let mut parts = raw.strip_prefix(HEADER_PREFIX)?.split(':');
+        let slot = match parts.next()? {
+            "a" => Slot::A,
+            "b" => Slot::B,
+            _ => return None,
+        };
+        let chunks: usize = parts.next()?.parse().ok()?;
+        let units: usize = parts.next()?.parse().ok()?;
+        if parts.next().is_some()
+            || !(1..=MAX_CHUNKS).contains(&chunks)
+            || units == 0
+            || units > MAX_CHUNKS * CHUNK_UNITS
+        {
+            return None;
+        }
+        Some(Header {
+            slot,
+            chunks,
+            units,
+        })
+    }
+}
+
+/// `text` cut into pieces of at most [`CHUNK_UNITS`] UTF-16 units, only between characters.
+fn split_chunks(text: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (at, c) in text.char_indices() {
+        let width = c.len_utf16();
+        if used + width > CHUNK_UNITS {
+            pieces.push(&text[start..at]);
+            start = at;
+            used = 0;
+        }
+        used += width;
+    }
+    pieces.push(&text[start..]);
+    pieces
+}
+
+/// A [`SecretStore`] over a store of single, size-limited entries (`inner`) that saves a
+/// record too big for one entry as several.
+///
+/// - A record of at most [`ENTRY_LIMIT_UNITS`] UTF-16 characters is one entry under `key`,
+///   exactly as before, so every sign-in saved earlier still reads.
+/// - A bigger record is cut into chunks of at most 1000 characters (never inside a
+///   character) under `key#a1`, `key#a2`, ... (or `key#b1`, ...), and `key` holds a header
+///   `nexus-chunked-v1:<set>:<chunks>:<length>`.
+/// - `get` puts the chunks back together and fails (an error, never part of a secret) if
+///   the header is damaged, a chunk is missing or the length does not match.
+/// - `set` writes the new chunks to the set the header does not use, then switches the
+///   header, then removes the old chunks. A write that fails before the header switch
+///   leaves the old record whole and readable; a failure while removing old chunks is
+///   reported but the new record is already in place.
+/// - `delete` removes every chunk of both sets and then the header, so nothing is left.
+///
+/// A reader that runs between the header switch and the removal of the old chunks can see
+/// a missing chunk and gets the error; the next read works.
+pub struct ChunkedSecretStore<S> {
+    inner: S,
+}
+
+impl<S: SecretStore> ChunkedSecretStore<S> {
+    pub fn new(inner: S) -> Self {
+        ChunkedSecretStore { inner }
+    }
+
+    /// Delete the chunks of `slot` after the first `keep`. Chunks are written from the
+    /// first and removed from the last, so the ones that exist are always a run from 1.
+    fn remove_chunks(&self, key: &str, slot: Slot, keep: usize) -> Result<(), SecretError> {
+        let mut present = 0;
+        while present < MAX_CHUNKS
+            && self
+                .inner
+                .get(&chunk_name(key, slot, present + 1))?
+                .is_some()
+        {
+            present += 1;
+        }
+        for number in (keep + 1..=present).rev() {
+            self.inner.delete(&chunk_name(key, slot, number))?;
+        }
+        Ok(())
+    }
+}
+
+impl<S> fmt::Debug for ChunkedSecretStore<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ChunkedSecretStore")
+    }
+}
+
+impl<S: SecretStore> SecretStore for ChunkedSecretStore<S> {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        let Some(first) = self.inner.get(key)? else {
+            return Ok(None);
+        };
+        if !first.expose().starts_with(HEADER_PREFIX) {
+            return Ok(Some(first));
+        }
+        let header = Header::parse(first.expose()).ok_or_else(unreadable)?;
+        let mut whole = String::with_capacity(header.units);
+        for number in 1..=header.chunks {
+            let chunk = self
+                .inner
+                .get(&chunk_name(key, header.slot, number))?
+                .ok_or_else(unreadable)?;
+            whole.push_str(chunk.expose());
+        }
+        if units(&whole) != header.units {
+            return Err(unreadable());
+        }
+        Ok(Some(Secret::new(whole)))
+    }
+
+    fn set(&self, key: &str, value: &Secret) -> Result<(), SecretError> {
+        let text = value.expose();
+        let old = self.inner.get(key)?;
+        let old_is_chunked = old
+            .as_ref()
+            .is_some_and(|s| s.expose().starts_with(HEADER_PREFIX));
+        let old_header = old.as_ref().and_then(|s| Header::parse(s.expose()));
+
+        if units(text) <= ENTRY_LIMIT_UNITS && !text.starts_with(HEADER_PREFIX) {
+            self.inner.set(key, value)?;
+            if old_is_chunked {
+                self.remove_chunks(key, Slot::A, 0)?;
+                self.remove_chunks(key, Slot::B, 0)?;
+            }
+            return Ok(());
+        }
+
+        let pieces = split_chunks(text);
+        if pieces.len() > MAX_CHUNKS {
+            return Err(SecretError::new(
+                "The sign-in is too large for the system keychain.",
+            ));
+        }
+        let slot = old_header.map_or(Slot::A, |h| h.slot.other());
+        for (index, piece) in pieces.iter().enumerate() {
+            self.inner
+                .set(&chunk_name(key, slot, index + 1), &Secret::new(*piece))?;
+        }
+        let header = Header {
+            slot,
+            chunks: pieces.len(),
+            units: units(text),
+        };
+        self.inner.set(key, &Secret::new(header.encode()))?;
+        // The new record is in place. What is left of older ones (a longer record in this
+        // set, the other set, chunks of an earlier failed write) goes now.
+        self.remove_chunks(key, slot, pieces.len())?;
+        self.remove_chunks(key, slot.other(), 0)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.remove_chunks(key, Slot::A, 0)?;
+        self.remove_chunks(key, Slot::B, 0)?;
+        self.inner.delete(key)
+    }
+}
+
 /// The OS keychain: Secret Service on Linux, Keychain on macOS, Credential Manager on
 /// Windows. None of these gives per-app access control on Linux or Windows, so this
 /// protects against other users and stolen disks, not a hostile process of the same user.
+/// A record too big for one entry is stored as several (see [`ChunkedSecretStore`]).
 pub struct KeyringSecretStore {
     service: String,
+    chunked: ChunkedSecretStore<KeyringEntries>,
 }
 
 impl KeyringSecretStore {
@@ -166,13 +411,13 @@ impl KeyringSecretStore {
     }
 
     pub fn with_service(service: impl Into<String>) -> Self {
+        let service = service.into();
         KeyringSecretStore {
-            service: service.into(),
+            chunked: ChunkedSecretStore::new(KeyringEntries {
+                service: service.clone(),
+            }),
+            service,
         }
-    }
-
-    fn entry(&self, key: &str) -> Result<keyring::Entry, SecretError> {
-        keyring::Entry::new(&self.service, key).map_err(|e| describe(&e))
     }
 }
 
@@ -185,6 +430,31 @@ impl Default for KeyringSecretStore {
 impl fmt::Debug for KeyringSecretStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "KeyringSecretStore({})", self.service)
+    }
+}
+
+impl SecretStore for KeyringSecretStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        self.chunked.get(key)
+    }
+
+    fn set(&self, key: &str, value: &Secret) -> Result<(), SecretError> {
+        self.chunked.set(key, value)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.chunked.delete(key)
+    }
+}
+
+/// One OS keychain entry per name, no chunking.
+struct KeyringEntries {
+    service: String,
+}
+
+impl KeyringEntries {
+    fn entry(&self, key: &str) -> Result<keyring::Entry, SecretError> {
+        keyring::Entry::new(&self.service, key).map_err(|e| describe(&e))
     }
 }
 
@@ -203,7 +473,7 @@ fn describe(error: &keyring::Error) -> SecretError {
     SecretError::new(message)
 }
 
-impl SecretStore for KeyringSecretStore {
+impl SecretStore for KeyringEntries {
     fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
         match self.entry(key)?.get_password() {
             Ok(value) => Ok(Some(Secret::new(value))),
