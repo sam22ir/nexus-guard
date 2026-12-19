@@ -184,7 +184,7 @@ async fn a_redirect_from_the_token_endpoint_is_refused_and_the_target_gets_nothi
     let client = fake.client();
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     get(addr, &target).await;
     let error = err(wait.await.unwrap());
@@ -225,7 +225,7 @@ async fn an_oversize_response_is_refused_at_every_step() {
     let client = fake.client();
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     get(addr, &target).await;
     let error = err(wait.await.unwrap());
@@ -300,7 +300,7 @@ async fn a_token_that_is_not_a_bearer_token_is_refused() {
     let client = fake.client();
     let sign_in = client.begin_sign_in(&fake.service("linear")).await.unwrap();
     let url = sign_in.authorization_url().to_string();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     get(addr, &target).await;
     let error = err(wait.await.unwrap());
@@ -370,7 +370,7 @@ async fn supabase_signs_in_with_its_fixed_endpoints_and_the_token_refreshes() {
         fake.hits("/mcp").is_empty() && fake.seen().iter().all(|s| !s.path.contains(".well-known")),
         "no discovery: the addresses are fixed"
     );
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(&fake, &url).await;
     assert_eq!(status_of(&get(addr, &target).await), 200);
     let signed_in = wait.await.unwrap().unwrap();

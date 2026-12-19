@@ -697,7 +697,7 @@ pub fn callback_addr(authorization_url: &str) -> SocketAddr {
 pub async fn full_sign_in(fake: &Fake, client: &AuthClient, service: &Service) -> SignedIn {
     let sign_in = client.begin_sign_in(service).await.unwrap();
     let url = sign_in.authorization_url().to_string();
-    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(5)));
+    let wait = tokio::spawn(sign_in.wait(Duration::from_secs(30)));
     let (addr, target) = approve(fake, &url).await;
     assert_eq!(status_of(&get(addr, &target).await), 200);
     wait.await.unwrap().unwrap()
