@@ -314,6 +314,7 @@ async fn activity_reads_the_real_audit_file() {
             operation: op.to_string(),
             decision,
             reason: reason.to_string(),
+            check: false,
         })
         .unwrap();
     }
@@ -351,6 +352,7 @@ async fn reset_removes_what_it_says_and_keeps_the_server_settings() {
             operation: "o".to_string(),
             decision: Verdict::Allow,
             reason: "r".to_string(),
+            check: false,
         })
         .unwrap();
     std::fs::write(h.paths.custom_services(), "{}").unwrap();

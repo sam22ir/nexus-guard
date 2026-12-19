@@ -385,6 +385,7 @@ pub fn seed_demo_data(
             operation: operation.to_string(),
             decision,
             reason: reason.to_string(),
+            check: false,
         };
         body.push_str(&serde_json::to_string(&entry).map_err(|e| e.to_string())?);
         body.push('\n');

@@ -290,6 +290,7 @@ fn long_log(n: usize) -> Vec<AuditEntry> {
             operation: format!("operation_number_{i}"),
             decision: if i % 3 == 0 { Verdict::Block } else { Verdict::Allow },
             reason: format!("Reason number {i}: this is a long explanation of why the call was decided the way it was, so it needs the whole width of the detail box to be read in full."),
+            check: false,
         })
         .collect()
 }

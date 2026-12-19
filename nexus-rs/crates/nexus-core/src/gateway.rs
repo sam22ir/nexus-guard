@@ -85,6 +85,9 @@ pub struct ExecuteRequest {
     pub account: Option<String>,
     pub operation: String,
     pub arguments: Value,
+    /// Set only by [`Gateway::request_access`]: the audit line is marked as a check, so
+    /// the log can tell "asked whether" from "ran".
+    pub check: bool,
 }
 
 impl ExecuteRequest {
@@ -147,6 +150,7 @@ impl ExecuteRequest {
             account: named.first().map(|s| s.to_string()),
             operation: operation.to_string(),
             arguments,
+            check: false,
         })
     }
 }
@@ -364,7 +368,11 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
     /// `nexus.request_access`: would this call be allowed? Never runs the tool and never
     /// returns a credential.
     pub fn request_access(&self, req: &ExecuteRequest) -> Decision {
-        match self.clear(req) {
+        let req = ExecuteRequest {
+            check: true,
+            ..req.clone()
+        };
+        match self.clear(&req) {
             Ok(cleared) => cleared.decision,
             Err(Stop::Block(block, class)) => Decision::block(class, block.reason),
             Err(Stop::Failed(message)) => Decision::block(OpClass::Unknown, message),
@@ -478,6 +486,7 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
             operation: req.operation.clone(),
             decision,
             reason: reason.to_string(),
+            check: req.check,
         })
     }
 

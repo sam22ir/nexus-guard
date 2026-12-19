@@ -718,6 +718,7 @@ fn entry(
         operation: op.to_string(),
         decision,
         reason: reason.to_string(),
+        check: false,
     }
 }
 
