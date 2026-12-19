@@ -143,7 +143,13 @@ fn a_custom_service_with_a_safe_address_is_remote() {
 #[test]
 fn a_custom_service_with_an_unsafe_address_is_refused_and_one_with_none_has_no_address() {
     let mut catalog = Catalog::builtin();
-    for bad in ["http://127.0.0.1:9/mcp", "https://intranet/mcp", "garbage"] {
+    // A query string is refused too: a `?token=` would be a secret in a file that holds none.
+    for bad in [
+        "http://127.0.0.1:9/mcp",
+        "https://intranet/mcp",
+        "garbage",
+        "https://mcp.acme.io/mcp?key=1",
+    ] {
         assert!(
             matches!(
                 catalog.add_custom("evil", "Evil", Some(bad)),

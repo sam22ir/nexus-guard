@@ -26,6 +26,7 @@ use crate::accounts::{Account, AccountStore, tidy};
 use crate::audit::{AuditLog, AuditRecord, DEFAULT_MAX_BYTES};
 use crate::catalog::{Catalog, Service, ServiceKind};
 use crate::config_dir::ConfigPaths;
+use crate::custom_services::CatalogSource;
 use crate::policy::{Decision, OpClass, ToolInfo, Verdict, decide};
 use crate::secrets::{Secret, SecretStore, secret_key};
 
@@ -309,7 +310,7 @@ struct Cleared {
 
 pub struct Gateway<S: SecretStore, P: Provider> {
     paths: ConfigPaths,
-    catalog: Catalog,
+    catalog: CatalogSource,
     secrets: S,
     provider: P,
     audit: AuditLog,
@@ -327,7 +328,7 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
         let audit = AuditLog::new(paths.audit(), DEFAULT_MAX_BYTES);
         Gateway {
             paths,
-            catalog,
+            catalog: CatalogSource::fixed(catalog),
             secrets,
             provider,
             audit,
@@ -342,6 +343,14 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
         self
     }
 
+    /// Use the built-in services plus the ones in `added-services.json`, re-read on every
+    /// call, so a service added in the app is known to a running server at once. The
+    /// `Catalog` given to [`Gateway::new`] is then ignored.
+    pub fn with_added_services(mut self) -> Self {
+        self.catalog = CatalogSource::with_custom(self.paths.clone());
+        self
+    }
+
     pub fn with_audit_cap(mut self, max_bytes: u64) -> Self {
         self.audit = AuditLog::new(self.paths.audit(), max_bytes);
         self
@@ -351,8 +360,9 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
         &self.audit
     }
 
-    pub fn catalog(&self) -> &Catalog {
-        &self.catalog
+    /// The catalog as it is now. Take one per request and use it for the whole request.
+    pub fn catalog(&self) -> std::sync::Arc<Catalog> {
+        self.catalog.current()
     }
 
     pub fn paths(&self) -> &ConfigPaths {
@@ -518,7 +528,8 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
                 ));
             }
         };
-        let resolved = match preflight(req, &store, &self.catalog) {
+        let catalog = self.catalog.current();
+        let resolved = match preflight(req, &store, &catalog) {
             Ok(resolved) => resolved,
             Err(block) => {
                 return Err(self.refuse(req, req.account.as_deref(), block, OpClass::Unknown));

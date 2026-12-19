@@ -4,6 +4,7 @@
 //! - [`config_dir`]: where the files live, per OS.
 //! - [`fsutil`]: the one atomic, private (`0600`) file writer.
 //! - [`catalog`]: the services Nexus knows.
+//! - [`custom_services`]: services the user added, and the catalog a running server reads.
 //! - [`accounts`]: accounts, modes and which account a call means.
 //! - [`policy`]: classification and the allow/block decision.
 //! - [`audit`]: the decision log.
@@ -14,6 +15,7 @@ pub mod accounts;
 pub mod audit;
 pub mod catalog;
 pub mod config_dir;
+pub mod custom_services;
 pub mod fsutil;
 pub mod gateway;
 pub mod policy;

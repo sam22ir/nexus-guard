@@ -193,6 +193,19 @@ pub fn is_safe_service_url(raw: &str) -> bool {
     .any(|suffix| host.ends_with(suffix))
 }
 
+/// The stricter test for an address a person typed in: [`is_safe_service_url`] plus no query
+/// string (a `?token=` in a stored address would be a secret in a file that holds none) and a
+/// length cap.
+pub fn is_safe_custom_url(raw: &str) -> bool {
+    let raw = raw.trim();
+    raw.chars().count() <= MAX_CUSTOM_URL_CHARS
+        && is_safe_service_url(raw)
+        && Url::parse(raw).is_ok_and(|url| url.query().is_none())
+}
+
+/// The longest address a user-added service may have.
+pub const MAX_CUSTOM_URL_CHARS: usize = 512;
+
 #[derive(Deserialize)]
 struct RawScope {
     label: Option<String>,
@@ -281,7 +294,7 @@ impl Catalog {
 
     /// Add a service the user named. A built-in or native service can never be
     /// redefined. With no address the service is display-only and every call blocks;
-    /// an unsafe address is refused rather than stored.
+    /// an unsafe address (see [`is_safe_custom_url`]) is refused rather than stored.
     pub fn add_custom(
         &mut self,
         id: &str,
@@ -306,7 +319,7 @@ impl Catalog {
         }
         let kind = match mcp_url {
             None => ServiceKind::NoAddress,
-            Some(url) if is_safe_service_url(url) => ServiceKind::Remote {
+            Some(url) if is_safe_custom_url(url) => ServiceKind::Remote {
                 mcp_url: url.trim().to_string(),
             },
             Some(_) => return Err(CatalogError::UnsafeUrl),
