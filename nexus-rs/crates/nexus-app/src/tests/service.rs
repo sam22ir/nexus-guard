@@ -1,7 +1,7 @@
 //! The login-service generators and the registration steps, against a temp home and a fake
 //! command runner. Nothing here runs systemctl, launchctl or schtasks.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tempfile::TempDir;
@@ -463,8 +463,8 @@ fn a_service_pointed_at_a_real_folder_panics_instead_of_writing() {
             uid: None,
             xdg_config_home: None,
             spec: spec("/x/nexus"),
-            work_dir: Path::new("/nonexistent-real-home/cfg").to_path_buf(),
-            home: Path::new("/nonexistent-real-home").to_path_buf(),
+            work_dir: PathBuf::from("/nonexistent-real-home/cfg"),
+            home: PathBuf::from("/nonexistent-real-home"),
         },
         runner,
     );
