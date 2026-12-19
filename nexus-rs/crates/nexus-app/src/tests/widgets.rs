@@ -623,6 +623,9 @@ fn nothing_the_user_reads_tells_them_to_use_a_terminal() {
         ("view.rs", include_str!("../ui/view.rs")),
         ("model.rs", include_str!("../model.rs")),
         ("backend.rs", include_str!("../backend.rs")),
+        ("service.rs", include_str!("../service.rs")),
+        ("connect.rs", include_str!("../connect.rs")),
+        ("update.rs", include_str!("../update.rs")),
     ] {
         for (n, line) in source.lines().enumerate() {
             if line.trim_start().starts_with("//") {
@@ -708,4 +711,32 @@ fn the_updates_card_checks_on_request_and_links_to_a_found_release() {
     assert!(sim.find("Nexus 9.9.9 is available.").is_ok());
     sim.click("Open the download page").unwrap();
     assert!(matches!(messages(sim).as_slice(), [Msg::OpenReleasePage]));
+}
+
+#[test]
+fn the_notice_does_not_swallow_clicks_on_the_page_under_it() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    with_agent(&mut m, crate::agents::ConnState::Connected);
+    update(
+        &mut m,
+        Msg::LinkFailed("Could not open the browser.".to_string()),
+        NOW,
+    );
+    for (label, expected) in [
+        ("Refresh", Msg::Refresh),
+        ("Disconnect", Msg::DisconnectAgent(AgentId::ClaudeCode)),
+    ] {
+        let mut sim = drawn(&m);
+        sim.click(label).unwrap();
+        let msgs = messages(sim);
+        assert!(
+            matches!(msgs.as_slice(), [first] if format!("{first:?}") == format!("{expected:?}")),
+            "{label} with a notice showing: {msgs:?}"
+        );
+    }
+    let mut sim = drawn(&m);
+    sim.click("Dismiss").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::DismissNotice]));
 }

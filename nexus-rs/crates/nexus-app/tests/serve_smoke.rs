@@ -56,6 +56,9 @@ fn start() -> Running {
         .env("XDG_STATE_HOME", home.join(".local/state"))
         .env("APPDATA", home.join("AppData/Roaming"))
         .env("LOCALAPPDATA", home.join("AppData/Local"))
+        // No session bus, so the program can never reach the real keychain from here.
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("XDG_RUNTIME_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

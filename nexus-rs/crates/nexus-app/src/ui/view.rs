@@ -819,7 +819,7 @@ fn agents(model: &Model) -> El<'_> {
     column![
         header,
         scrollable(
-            column![server_card(model), list]
+            column![server_card(model), list, notice_room(model)]
                 .spacing(14)
                 .padding([0, 12])
         )
@@ -936,6 +936,15 @@ fn updates_card(model: &Model) -> El<'_> {
     .into()
 }
 
+/// The notice floats over the bottom of the page. While one is showing, the end of a
+/// scrolling page gets this much empty room, so the last card can be scrolled clear of it.
+/// It adds to the end of the content, so nothing above it moves.
+fn notice_room(model: &Model) -> El<'_> {
+    Space::new()
+        .height(if model.notice.is_some() { 96 } else { 0 })
+        .into()
+}
+
 fn settings(model: &Model) -> El<'_> {
     let theme = ThemePref::ALL.iter().fold(row![].spacing(8), |r, &p| {
         r.push(theme_button(p, model.prefs.theme))
@@ -1011,6 +1020,7 @@ fn settings(model: &Model) -> El<'_> {
         .width(Length::Fill)
         .style(style::card),
         muted(format!("Nexus {}", env!("CARGO_PKG_VERSION"))),
+        notice_room(model),
     ]
     .spacing(14);
     scrollable(body).height(Length::Fill).into()

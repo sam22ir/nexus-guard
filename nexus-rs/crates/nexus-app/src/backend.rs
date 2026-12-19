@@ -522,7 +522,14 @@ impl Backend for RealBackend {
                     self.service.start()?;
                 }
             }
-            ServiceAction::Start => self.service.start()?,
+            ServiceAction::Start => {
+                // A second copy would fail to take the port and the service would sit in a
+                // failed state while the page said "running", so refuse and say why.
+                if running_now() {
+                    return Err("A Nexus server is already running, started some other way. Stop that one first, then start the login service.".to_string());
+                }
+                self.service.start()?
+            }
             ServiceAction::Stop => self.service.stop()?,
             ServiceAction::Remove => self.service.unregister()?,
         }

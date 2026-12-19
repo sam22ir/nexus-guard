@@ -928,3 +928,58 @@ async fn an_unsigned_release_shows_a_failure_and_offers_no_page() {
     h.settle().await;
     assert!(h.opened(0).await.is_empty(), "nothing is opened");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starting_the_service_is_refused_while_another_server_already_answers() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let mut h = Harness::new();
+    // Something that answers /healthz the way the real server does, for as long as needed.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"ok":true,"service":"nexus-http","transport":"streamable-http"}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    std::fs::create_dir_all(h.paths.dir()).unwrap();
+    std::fs::write(
+        h.paths.dir().join("local-server.json"),
+        format!(
+            r#"{{"version":1,"port":{port},"token":"{}"}}"#,
+            "ab".repeat(32)
+        ),
+    )
+    .unwrap();
+    h.service.set_state(ServiceState::Registered {
+        running: false,
+        up_to_date: true,
+    });
+
+    h.send(Msg::ServiceDo(ServiceAction::Start));
+    h.until("the answer", |m| m.service_busy.is_none()).await;
+    let notice = h.model.notice.clone().unwrap();
+    assert_eq!(notice.kind, NoticeKind::Error);
+    assert!(notice.text.contains("already running"), "{}", notice.text);
+    assert!(
+        !h.service.calls().contains(&"start".to_string()),
+        "the service was not started"
+    );
+
+    // Setting up while one runs registers without starting a second copy.
+    h.service.set_state(ServiceState::NotRegistered);
+    h.send(Msg::ServiceDo(ServiceAction::SetUp));
+    h.until("set up", |m| m.service_busy.is_none()).await;
+    assert_eq!(h.service.calls(), vec!["register(false)".to_string()]);
+}
