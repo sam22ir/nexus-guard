@@ -1339,3 +1339,79 @@ fn finishing_first_run_without_a_server_says_the_ticked_agents_were_not_connecte
     let text = &m.notice.as_ref().unwrap().text;
     assert!(text.contains("not connected") && !text.to_lowercase().contains("terminal"));
 }
+
+// ---- the Activity line, the chips ----------------------------------------------------
+
+#[test]
+fn the_activity_subline_is_agent_service_account_reason() {
+    let e = entry(
+        "2026-12-18T10:00:00.000Z",
+        "claude-code",
+        "supabase",
+        "list_tables",
+        Verdict::Allow,
+        "read-only tool",
+    );
+    assert_eq!(
+        crate::viewmodel::activity_subline(&e),
+        "claude-code · supabase / Work · read-only tool"
+    );
+    let mut none = e.clone();
+    none.account = None;
+    assert_eq!(
+        crate::viewmodel::activity_subline(&none),
+        "claude-code · supabase · read-only tool"
+    );
+}
+
+#[test]
+fn only_a_real_write_let_through_by_safe_writes_counts_as_writes_on() {
+    use crate::viewmodel::allowed_by_safe_writes as writes_on;
+    let reason = "write allowed: account 'Work' is set to safe-writes";
+    let allowed = entry(
+        "t",
+        "a",
+        "supabase",
+        "apply_migration",
+        Verdict::Allow,
+        reason,
+    );
+    assert!(writes_on(&allowed));
+    let mut blocked = allowed.clone();
+    blocked.decision = Verdict::Block;
+    assert!(!writes_on(&blocked));
+    let mut check = allowed.clone();
+    check.check = true;
+    assert!(!writes_on(&check), "a check ran nothing");
+    let read = entry(
+        "t",
+        "a",
+        "supabase",
+        "list_tables",
+        Verdict::Allow,
+        "read-only tool",
+    );
+    assert!(!writes_on(&read));
+}
+
+#[test]
+fn the_override_chip_has_a_singular_and_a_plural() {
+    assert_eq!(
+        crate::viewmodel::overrides_chip_text(1),
+        "1 project uses its own nexus entry"
+    );
+    assert_eq!(
+        crate::viewmodel::overrides_chip_text(4),
+        "4 projects use their own nexus entry"
+    );
+}
+
+#[test]
+fn the_override_list_opens_and_closes_in_the_model() {
+    let mut m = model();
+    assert!(m.overrides_open.is_empty());
+    step(&mut m, Msg::ToggleOverrides(AgentId::Codex));
+    assert!(m.overrides_open.contains(&AgentId::Codex));
+    step(&mut m, Msg::ToggleOverrides(AgentId::Codex));
+    assert!(m.overrides_open.is_empty());
+}

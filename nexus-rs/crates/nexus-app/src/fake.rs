@@ -274,15 +274,33 @@ fn rfc3339_utc(secs: u64) -> String {
 pub fn seed_demo_home(home: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(home.join(".claude")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(home.join(".codex")).map_err(|e| e.to_string())?;
+    // Two projects that carry their own `nexus` entry, so the Agents screen has its
+    // "projects use their own nexus entry" chip. Claude Code lists them by absolute path.
+    let projects = home.join("demo-projects");
+    let mut listed = Vec::new();
+    for name in ["acme-site", "docs-portal"] {
+        let folder = projects.join(name);
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        std::fs::write(
+            folder.join(".mcp.json"),
+            r#"{ "mcpServers": { "nexus": { "type": "http", "url": "http://127.0.0.1:3939/mcp" } } }"#,
+        )
+        .map_err(|e| e.to_string())?;
+        listed.push(format!("{:?}: {{}}", folder.display().to_string()));
+    }
     std::fs::write(
         home.join(".claude.json"),
-        r#"{
+        format!(
+            r#"{{
   "theme": "dark",
-  "mcpServers": {
-    "nexus": { "type": "http", "url": "http://127.0.0.1:3939/mcp" }
-  }
-}
+  "projects": {{ {} }},
+  "mcpServers": {{
+    "nexus": {{ "type": "http", "url": "http://127.0.0.1:3939/mcp" }}
+  }}
+}}
 "#,
+            listed.join(", ")
+        ),
     )
     .map_err(|e| e.to_string())
 }
@@ -406,7 +424,7 @@ pub fn seed_demo_data(
             Some("Side project"),
             "create_deployment",
             Verdict::Allow,
-            "create_deployment is a non-destructive write and this account allows safe writes",
+            "write allowed: account 'Side project' is set to safe-writes",
         ),
         (
             600,

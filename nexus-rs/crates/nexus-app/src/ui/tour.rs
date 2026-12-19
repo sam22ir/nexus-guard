@@ -93,6 +93,12 @@ impl Tour {
                 ],
             ));
             steps.push(step(
+                "services-writes-on",
+                t,
+                300,
+                vec![m(Msg::SelectService("vercel".to_string()))],
+            ));
+            steps.push(step(
                 "add-service-form",
                 t,
                 300,
@@ -164,6 +170,13 @@ impl Tour {
                 700,
                 vec![m(Msg::Navigate(Screen::Agents))],
             ));
+            steps.push(step(
+                "agents-overrides-open",
+                t,
+                300,
+                vec![m(Msg::ToggleOverrides(AgentId::ClaudeCode))],
+            ));
+            steps.push(silent(vec![m(Msg::ToggleOverrides(AgentId::ClaudeCode))]));
             steps.push(step(
                 "agents-replace-confirm",
                 t,

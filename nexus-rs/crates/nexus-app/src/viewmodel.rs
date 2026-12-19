@@ -2,6 +2,7 @@
 //! search, filters and counts are tested without a window.
 
 use nexus_core::audit::AuditEntry;
+use nexus_core::policy::Verdict;
 
 use crate::agents::{AgentId, CallSummary, Connection, call_summary};
 use crate::model::{Model, ServiceInfo};
@@ -68,6 +69,35 @@ fn entry_text(e: &AuditEntry) -> String {
         e.reason
     )
     .to_lowercase()
+}
+
+/// The muted line under an Activity row's operation: `agent · service / account · reason`.
+/// The reason is as the log has it (the row clips it to one line; the detail shows it whole).
+pub fn activity_subline(e: &AuditEntry) -> String {
+    let who = match &e.account {
+        Some(account) => format!("{} / {account}", e.service),
+        None => e.service.clone(),
+    };
+    format!("{} · {who} · {}", e.agent, e.reason)
+}
+
+/// Whether this line is a write that went through only because its account is on
+/// safe-writes (the "Writes on" chip). A check (an agent asking whether it may) ran nothing,
+/// so it never counts. Display only: the policy made the decision, the reason says which.
+pub fn allowed_by_safe_writes(e: &AuditEntry) -> bool {
+    e.decision == Verdict::Allow
+        && !e.check
+        && e.reason
+            .starts_with(nexus_core::policy::SAFE_WRITES_ALLOWED_REASON)
+}
+
+/// The chip on an agent card that opens the list of projects with their own `nexus` entry.
+pub fn overrides_chip_text(count: usize) -> String {
+    if count == 1 {
+        "1 project uses its own nexus entry".to_string()
+    } else {
+        format!("{count} projects use their own nexus entry")
+    }
 }
 
 /// `2026-12-18T14:03:22.123Z` as `2026-12-18 14:03:22` (the log is in UTC).

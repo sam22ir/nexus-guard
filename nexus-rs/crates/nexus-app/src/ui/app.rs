@@ -211,6 +211,19 @@ mod tests {
 
     /// The two font files are TrueType, and the family names are the ones `style::REGULAR`
     /// and `style::MEDIUM` ask for (the medium file's family really is "Inter Medium").
+    /// `usWeightClass` of the OS/2 table, as two bytes.
+    fn os2_weight(font: &[u8]) -> u16 {
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        for i in 0..tables {
+            let at = 12 + i * 16;
+            if &font[at..at + 4] == b"OS/2" {
+                let offset = u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize;
+                return u16::from_be_bytes([font[offset + 4], font[offset + 5]]);
+            }
+        }
+        0
+    }
+
     #[test]
     fn the_bundled_fonts_have_the_names_the_style_asks_for() {
         let has = |font: &[u8], name: &str| {
@@ -222,11 +235,19 @@ mod tests {
         }
         assert!(has(INTER_REGULAR, "Inter Regular"));
         assert!(has(INTER_MEDIUM, "Inter Medium"));
-        assert_eq!(format!("{:?}", style::REGULAR), format!("{:?}", iced::Font::with_name("Inter")));
         assert_eq!(
-            format!("{:?}", style::MEDIUM),
-            format!("{:?}", iced::Font::with_name("Inter Medium"))
+            format!("{:?}", style::REGULAR),
+            format!("{:?}", iced::Font::with_name("Inter"))
         );
+        // The medium file is weight 500 (OS/2 usWeightClass), and a face is only used for
+        // exactly the weight asked for.
+        assert_eq!(style::MEDIUM.weight, iced::font::Weight::Medium);
+        assert_eq!(
+            style::MEDIUM.family,
+            iced::font::Family::Name("Inter Medium")
+        );
+        assert_eq!(os2_weight(INTER_REGULAR), 400);
+        assert_eq!(os2_weight(INTER_MEDIUM), 500);
     }
 
     #[test]

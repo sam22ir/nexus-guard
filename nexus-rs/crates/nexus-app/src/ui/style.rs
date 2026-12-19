@@ -9,13 +9,19 @@
 //! Where a HeroUI value fails that test, the hue is kept and only the lightness moves, as
 //! little as the test needs. Each such value says so in a comment, with the ratio it had.
 
-use iced::widget::{button, container, text, text_input, toggler};
+use iced::overlay::menu;
+use iced::widget::{button, checkbox, container, pick_list, scrollable, text, text_input, toggler};
 use iced::{Background, Border, Color, Font, Theme, border};
 
 /// Inter, the font HeroUI uses (bundled; see `docs/third-party.md`). The medium weight is a
-/// file of its own whose family is called "Inter Medium", so it is asked for by that name.
+/// file of its own whose family is called "Inter Medium", so it is asked for by that name,
+/// and with the weight the file has: iced's text engine only uses a face whose weight is
+/// exactly the weight asked for (asking for the family alone falls back to a system font).
 pub const REGULAR: Font = Font::with_name("Inter");
-pub const MEDIUM: Font = Font::with_name("Inter Medium");
+pub const MEDIUM: Font = Font {
+    weight: iced::font::Weight::Medium,
+    ..Font::with_name("Inter Medium")
+};
 
 #[derive(Clone, Copy)]
 pub struct Colors {
@@ -423,6 +429,20 @@ pub fn danger_solid(t: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A chip that can be pressed (the "N projects use their own nexus entry" disclosure): the
+/// soft tint of its tone, a little stronger under the pointer.
+pub fn chip_button(tone: Tone) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |t, status| {
+        let c = colors(t);
+        let (bg, fg) = tone_colors(&c, tone);
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => Color { a: 0.28, ..bg },
+            _ => bg,
+        };
+        base_button(bg, fg, border::rounded(PILL))
+    }
+}
+
 /// Nav items and list rows: transparent until hovered, on the raised surface when selected.
 pub fn flat(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |t, status| {
@@ -505,6 +525,91 @@ pub fn switch(t: &Theme, status: toggler::Status) -> toggler::Style {
         text_color: Some(c.text),
         border_radius: None,
         padding_ratio: 0.12,
+    }
+}
+
+/// A thin neutral scrollbar: no rail, a muted rounded thumb that darkens under the pointer.
+pub fn scroll(t: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let c = colors(t);
+    let strong = matches!(
+        status,
+        scrollable::Status::Hovered {
+            is_vertical_scrollbar_hovered: true,
+            ..
+        } | scrollable::Status::Dragged {
+            is_vertical_scrollbar_dragged: true,
+            ..
+        }
+    );
+    let thumb = Color {
+        a: if strong { 0.8 } else { 0.4 },
+        ..c.muted
+    };
+    let rail = scrollable::Rail {
+        background: None,
+        border: border::rounded(999),
+        scroller: scrollable::Scroller {
+            background: Background::Color(thumb),
+            border: border::rounded(999),
+        },
+    };
+    scrollable::Style {
+        vertical_rail: rail,
+        horizontal_rail: rail,
+        ..scrollable::default(t, status)
+    }
+}
+
+/// A check box: a rounded square, blue with a white tick when on.
+pub fn check(t: &Theme, status: checkbox::Status) -> checkbox::Style {
+    let c = colors(t);
+    let (on, hovered) = match status {
+        checkbox::Status::Active { is_checked } => (is_checked, false),
+        checkbox::Status::Hovered { is_checked } => (is_checked, true),
+        checkbox::Status::Disabled { is_checked } => (is_checked, false),
+    };
+    let edge = mix(c.surface_alt, c.muted, 0.55);
+    checkbox::Style {
+        background: Background::Color(if on {
+            if hovered {
+                mix(c.primary, Color::BLACK, 0.12)
+            } else {
+                c.primary
+            }
+        } else {
+            c.surface_alt
+        }),
+        icon_color: c.on_primary,
+        border: border::rounded(6).width(if on { 0 } else { 1 }).color(edge),
+        text_color: Some(c.text),
+    }
+}
+
+/// The closed drop-down: the same box as a text field.
+pub fn pick(t: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let c = colors(t);
+    let open = matches!(status, pick_list::Status::Opened { .. });
+    pick_list::Style {
+        text_color: c.text,
+        placeholder_color: c.muted,
+        handle_color: c.muted,
+        background: Background::Color(c.surface_alt),
+        border: border::rounded(12)
+            .width(if open { 2 } else { 1 })
+            .color(if open { c.primary } else { c.border }),
+    }
+}
+
+/// The open list of a drop-down.
+pub fn pick_menu(t: &Theme) -> menu::Style {
+    let c = colors(t);
+    menu::Style {
+        background: Background::Color(c.surface),
+        border: border::rounded(12).width(1).color(c.border),
+        text_color: c.text,
+        selected_text_color: c.text,
+        selected_background: Background::Color(c.surface_alt),
+        shadow: iced::Shadow::default(),
     }
 }
 

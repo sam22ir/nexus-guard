@@ -335,6 +335,8 @@ pub enum Msg {
     SelectAudit(Option<usize>),
 
     ShowConnect(Option<AgentId>),
+    /// Open or close the list of projects that have their own `nexus` entry (Agents screen).
+    ToggleOverrides(AgentId),
     CopySnippet(AgentId),
     CopyToken,
     /// Write Nexus into the agent's settings.
@@ -527,6 +529,8 @@ pub struct Model {
     /// What the Settings "Updates" card shows. Nothing is checked until the user asks.
     pub updates: UpdateState,
     pub connect_agent: Option<AgentId>,
+    /// The agents whose "projects use their own nexus entry" list is open.
+    pub overrides_open: BTreeSet<AgentId>,
     pub first_run_agents: BTreeSet<AgentId>,
     next_req: u64,
     sign_in_req: Option<u64>,
@@ -563,6 +567,7 @@ impl Model {
             service_busy: None,
             updates: UpdateState::Idle,
             connect_agent: None,
+            overrides_open: BTreeSet::new(),
             first_run_agents: BTreeSet::new(),
             next_req: 1,
             sign_in_req: None,
@@ -699,6 +704,7 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
             model.dialog = None;
             model.notice = None;
             model.connect_agent = None;
+            model.overrides_open.clear();
             model.reload_for(screen)
         }
         Msg::Escape => escape(model),
@@ -992,6 +998,12 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
 
         Msg::ShowConnect(agent) => {
             model.connect_agent = agent;
+            Vec::new()
+        }
+        Msg::ToggleOverrides(agent) => {
+            if !model.overrides_open.remove(&agent) {
+                model.overrides_open.insert(agent);
+            }
             Vec::new()
         }
         Msg::CopySnippet(agent) => {

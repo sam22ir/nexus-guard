@@ -849,7 +849,174 @@ fn the_agent_card_names_a_project_folder_that_overrides_nexus() {
         }]),
         NOW,
     );
-    let mut sim = drawn(&m);
+    // The card shows one warning chip, not the paragraph.
     let expected = "1 project has its own nexus entry, and inside that project it takes priority over this one. Nexus never edits project files, so change or remove it yourself. In: /home/test/repo-old.";
-    assert!(sim.find(expected).is_ok());
+    let chip = "1 project uses its own nexus entry";
+    let mut sim = drawn(&m);
+    assert!(sim.find(chip).is_ok(), "the chip is on the card");
+    assert!(sim.find(expected).is_err(), "the explanation starts closed");
+    drop(sim);
+
+    // Pressing it asks to open the list; open, the explanation and the folder are there.
+    let mut sim = drawn(&m);
+    sim.click(chip).unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ToggleOverrides(AgentId::ClaudeCode)]
+    ));
+    update(&mut m, Msg::ToggleOverrides(AgentId::ClaudeCode), NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find(expected).is_ok(), "the open list has the folder");
+    drop(sim);
+    // Pressing it again closes it.
+    update(&mut m, Msg::ToggleOverrides(AgentId::ClaudeCode), NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find(expected).is_err());
+}
+
+#[test]
+fn the_override_chip_counts_and_never_shows_an_address() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    update(
+        &mut m,
+        Msg::AgentsLoaded(vec![DetectedAgent {
+            id: AgentId::ClaudeCode,
+            installed: true,
+            found: "x".to_string(),
+            connection: Connection {
+                file: "/home/test/.claude.json".to_string(),
+                state: crate::agents::ConnState::Connected,
+                project_entries: 3,
+                project_folders: vec![
+                    "/home/test/a".to_string(),
+                    "/home/test/b".to_string(),
+                    "/home/test/c".to_string(),
+                ],
+            },
+        }]),
+        NOW,
+    );
+    update(&mut m, Msg::ToggleOverrides(AgentId::ClaudeCode), NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find("3 projects use their own nexus entry").is_ok());
+    // Open: the explanation names the folders, and nothing in the card is a server address
+    // or the token.
+    let shown = crate::agents::overrides_text(3, &m.agents[0].connection.project_folders);
+    assert!(sim.find(shown.as_str()).is_ok());
+    assert!(
+        !shown.contains("127.0.0.1") && !shown.contains("http"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn leaving_the_screen_closes_the_override_list() {
+    let mut m = model();
+    update(&mut m, Msg::ToggleOverrides(AgentId::ClaudeCode), NOW);
+    assert!(m.overrides_open.contains(&AgentId::ClaudeCode));
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    assert!(m.overrides_open.is_empty());
+}
+
+fn account(label: &str, mode: Mode) -> Account {
+    Account {
+        id: format!("acc_{label}"),
+        service: "supabase".to_string(),
+        label: label.to_string(),
+        mode,
+    }
+}
+
+#[test]
+fn only_an_account_on_safe_writes_has_the_writes_on_chip() {
+    let mut m = model();
+    update(
+        &mut m,
+        Msg::AccountsLoaded(Ok(vec![
+            account("Work", Mode::ReadOnly),
+            account("Staging", Mode::SafeWrites),
+        ])),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    assert!(sim.find("Writes on").is_ok(), "Staging is on safe-writes");
+    drop(sim);
+    update(
+        &mut m,
+        Msg::AccountsLoaded(Ok(vec![account("Work", Mode::ReadOnly)])),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    assert!(sim.find("Writes on").is_err());
+}
+
+fn line(op: &str, decision: Verdict, reason: &str, check: bool) -> AuditEntry {
+    AuditEntry {
+        ts: "2026-12-18T10:00:00.000Z".to_string(),
+        agent: "claude-code".to_string(),
+        service: "supabase".to_string(),
+        account: Some("Staging".to_string()),
+        operation: op.to_string(),
+        decision,
+        reason: reason.to_string(),
+        check,
+    }
+}
+
+#[test]
+fn an_activity_row_is_the_operation_with_one_muted_line_under_it() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Activity), NOW);
+    let reason = "write allowed: account 'Staging' is set to safe-writes";
+    update(
+        &mut m,
+        Msg::AuditLoaded(vec![
+            line("apply_migration", Verdict::Allow, reason, false),
+            line("execute_sql", Verdict::Block, "read-only account", false),
+            line("apply_migration", Verdict::Allow, reason, true),
+        ]),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    assert!(sim.find("apply_migration").is_ok(), "the operation");
+    let subline = format!("claude-code · supabase / Staging · {reason}");
+    assert!(sim.find(subline.as_str()).is_ok(), "the muted line");
+    assert!(sim.find("Allowed").is_ok() && sim.find("Blocked").is_ok());
+    assert!(
+        sim.find("Writes on").is_ok(),
+        "a write that safe-writes let through"
+    );
+    drop(sim);
+
+    // Not the blocked line, and not the check (nothing ran): no chip on these.
+    for only in [
+        line("execute_sql", Verdict::Block, "read-only account", false),
+        line("apply_migration", Verdict::Allow, reason, true),
+        line("list_tables", Verdict::Allow, "read-only tool", false),
+    ] {
+        update(&mut m, Msg::AuditLoaded(vec![only]), NOW);
+        let mut sim = drawn(&m);
+        assert!(sim.find("Writes on").is_err());
+    }
+}
+
+#[test]
+fn a_selected_activity_line_still_shows_the_whole_reason_under_the_clipped_one() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Activity), NOW);
+    let long = "Nexus only runs the read tools it has reviewed for Supabase, and this is a very long explanation that is far wider than the row will ever be";
+    update(
+        &mut m,
+        Msg::AuditLoaded(vec![line("run_thing", Verdict::Block, long, false)]),
+        NOW,
+    );
+    // Before selection the reason is only inside the joined (clipped) line.
+    let mut sim = drawn(&m);
+    assert!(sim.find(long).is_err());
+    drop(sim);
+    update(&mut m, Msg::SelectAudit(Some(0)), NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find(long).is_ok(), "the detail has it whole");
 }

@@ -119,6 +119,11 @@ impl Decision {
 
 /// The Supabase read tools, which `classify` must call reads even where a write-looking
 /// suffix (`get_edge_function`) would say otherwise.
+/// How the reason of a write that was let through starts, so the panel can mark the log
+/// lines that ran only because an account is on safe-writes. Display only: nothing decides
+/// anything from it.
+pub const SAFE_WRITES_ALLOWED_REASON: &str = "write allowed";
+
 const KNOWN_READS: &[&str] = crate::catalog::SUPABASE_READ_TOOLS;
 
 const SENSITIVE: &[&str] = &[
@@ -287,7 +292,9 @@ pub fn decide(
                 (ToolKind::Read, _) => Decision::allow(OpClass::Read, "read-only tool"),
                 (ToolKind::Write, Mode::SafeWrites) => Decision::allow(
                     OpClass::Write,
-                    format!("write allowed: account '{account_label}' is set to safe-writes"),
+                    format!(
+                        "{SAFE_WRITES_ALLOWED_REASON}: account '{account_label}' is set to safe-writes"
+                    ),
                 ),
                 (ToolKind::Write, Mode::ReadOnly) => Decision::block(
                     OpClass::Write,

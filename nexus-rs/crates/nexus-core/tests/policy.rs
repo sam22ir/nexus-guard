@@ -170,6 +170,17 @@ fn a_safe_write_needs_safe_writes_and_the_reason_says_so() {
     let on = remote(ToolKind::Write, Mode::SafeWrites);
     assert_eq!(on.verdict, Verdict::Allow);
     assert!(on.reason.contains("write allowed"), "{}", on.reason);
+    // The panel marks log lines by this prefix; no other allow starts with it.
+    assert!(
+        on.reason
+            .starts_with(nexus_core::policy::SAFE_WRITES_ALLOWED_REASON)
+    );
+    let read = remote(ToolKind::Read, Mode::SafeWrites);
+    assert!(
+        !read
+            .reason
+            .starts_with(nexus_core::policy::SAFE_WRITES_ALLOWED_REASON)
+    );
 }
 
 /// Node: "writes: switching them on never lets through destructive or unlabelled tools"
