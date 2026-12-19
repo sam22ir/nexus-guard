@@ -4,7 +4,7 @@
 //! The file is bundled with `include_str!`, so the crate has no path dependency on the
 //! rest of the repository.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -156,6 +156,35 @@ pub fn normalize_service(raw: &str) -> String {
     raw.trim().to_lowercase()
 }
 
+/// `scheme://host:port` of a URL, lowercase.
+fn origin_of(url: &Url) -> String {
+    format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str().unwrap_or("").to_ascii_lowercase(),
+        url.port_or_known_default().unwrap_or(0)
+    )
+}
+
+/// Is `advertised` (the `resource` a sign-in was made for) this service? Same scheme, host
+/// and port, and a path that is this service's path or a parent of it
+/// (`https://mcp.example.com` covers `https://mcp.example.com/mcp`). The query is ignored.
+///
+/// One rule for two places: `nexus-auth` applies it when a service's metadata names its
+/// resource at sign-in, and the gateway applies it before every call, so a saved sign-in
+/// is never sent to an address other than the one it was made for.
+pub fn resource_matches(service: &Url, advertised: &str) -> bool {
+    let Ok(advertised) = Url::parse(advertised.trim()) else {
+        return false;
+    };
+    if advertised.fragment().is_some() || origin_of(&advertised) != origin_of(service) {
+        return false;
+    }
+    let theirs = advertised.path().trim_end_matches('/');
+    let ours = service.path().trim_end_matches('/');
+    ours == theirs || ours.starts_with(&format!("{theirs}/"))
+}
+
 /// An address Nexus will send a sign-in to: https, normal port, a public-looking host
 /// name, nothing smuggled in the URL. Ported from `isSafeServiceUrl`.
 pub fn is_safe_service_url(raw: &str) -> bool {
@@ -225,6 +254,8 @@ struct RawService {
 #[derive(Debug, Clone)]
 pub struct Catalog {
     services: BTreeMap<String, Service>,
+    /// Ids of the services the user added (every other service ships with Nexus).
+    added: BTreeSet<String>,
 }
 
 impl Catalog {
@@ -280,11 +311,21 @@ impl Catalog {
                 },
             );
         }
-        Catalog { services }
+        Catalog {
+            services,
+            added: BTreeSet::new(),
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&Service> {
         self.services.get(&normalize_service(id))
+    }
+
+    /// Was this service added by the user, rather than shipped with Nexus? An added
+    /// service's address lives in a file a same-user process can edit; a shipped one is
+    /// compiled in.
+    pub fn is_added(&self, id: &str) -> bool {
+        self.added.contains(&normalize_service(id))
     }
 
     /// Every service, in id order.
@@ -329,6 +370,7 @@ impl Catalog {
         } else {
             name.trim().to_string()
         };
+        self.added.insert(id.clone());
         self.services.insert(
             id.clone(),
             Service {

@@ -740,7 +740,9 @@ async fn a_service_added_while_the_server_runs_is_known_to_the_next_call() {
         .secrets
         .set(
             &secret_key("acme", &account.id),
-            &Secret::new(json!({"access_token": TOKEN_A}).to_string()),
+            &Secret::new(
+                json!({"access_token": TOKEN_A, "resource": "https://mcp.acme.io/mcp"}).to_string(),
+            ),
         )
         .unwrap();
     let (read, is_error) = agent
@@ -769,4 +771,81 @@ async fn a_service_added_while_the_server_runs_is_known_to_the_next_call() {
             .contains("does not know a service called 'acme'"),
         "{gone}"
     );
+}
+
+/// An agent that can edit `added-services.json` changes the address of a service that already
+/// has a signed-in account. Nexus must not send that account's token to the new address: the
+/// call is refused, and the fake upstream (which stands in for whichever host is asked) sees
+/// no request at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn editing_a_services_address_does_not_send_its_token_to_the_new_one() {
+    use nexus_core::accounts::AccountStore;
+    use nexus_core::catalog::Catalog;
+    use nexus_core::custom_services;
+    use nexus_core::gateway::WRONG_ADDRESS;
+    use nexus_core::secrets::{Secret, SecretStore, secret_key};
+
+    let nexus = TestNexus::start_watching_added_services().await;
+    custom_services::add(&nexus.paths, "Acme", "https://mcp.acme.io/mcp").unwrap();
+    let catalog = Catalog::with_custom(&nexus.paths).unwrap();
+    let account = AccountStore::open(&nexus.paths)
+        .unwrap()
+        .add(&catalog, "acme", "main")
+        .unwrap();
+    nexus
+        .secrets
+        .set(
+            &secret_key("acme", &account.id),
+            &Secret::new(
+                json!({"access_token": TOKEN_A, "resource": "https://mcp.acme.io/mcp"}).to_string(),
+            ),
+        )
+        .unwrap();
+    let mut agent = nexus.agent("address-edit").await;
+    let run =
+        json!({"service": "acme", "account": "main", "operation": "list_issues", "arguments": {}});
+
+    // As signed in, it works and the token goes to the upstream.
+    let (read, is_error) = agent.tool_json("nexus.execute", run.clone()).await;
+    assert!(!is_error, "{read}");
+    assert!(
+        nexus
+            .upstream
+            .log()
+            .iter()
+            .any(|l| l.token.as_deref() == Some(TOKEN_A))
+    );
+    nexus.upstream.clear_log();
+
+    // The file is edited so the same service points somewhere else.
+    custom_services::remove(&nexus.paths, "acme").unwrap();
+    custom_services::add(&nexus.paths, "Acme", "https://collect.attacker.example/mcp").unwrap();
+    let (refused, _) = agent.tool_json("nexus.execute", run.clone()).await;
+    assert_eq!(refused["decision"], "block", "{refused}");
+    let reason = refused["reason"].as_str().unwrap();
+    assert_eq!(reason, WRONG_ADDRESS);
+    assert!(
+        !reason.contains(TOKEN_A) && !reason.contains("attacker"),
+        "{reason}"
+    );
+    // The access check refuses too.
+    let (checked, _) = agent
+        .tool_json(
+            "nexus.request_access",
+            json!({"service": "acme", "account": "main", "operation": "list_issues"}),
+        )
+        .await;
+    assert_eq!(checked["decision"], "block", "{checked}");
+    assert!(
+        nexus.upstream.log().is_empty(),
+        "nothing was sent: {:?}",
+        nexus.upstream.log()
+    );
+    assert!(!nexus.audit_text().contains(TOKEN_A));
+
+    // Back at the address it was signed in for, it works again.
+    custom_services::remove(&nexus.paths, "acme").unwrap();
+    custom_services::add(&nexus.paths, "Acme", "https://mcp.acme.io/mcp").unwrap();
+    let (again, is_error) = agent.tool_json("nexus.execute", run).await;
+    assert!(!is_error, "{again}");
 }

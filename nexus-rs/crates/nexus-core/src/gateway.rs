@@ -21,10 +21,11 @@ use std::fmt;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use url::Url;
 
 use crate::accounts::{Account, AccountStore, tidy};
 use crate::audit::{AuditLog, AuditRecord, DEFAULT_MAX_BYTES};
-use crate::catalog::{Catalog, Service, ServiceKind};
+use crate::catalog::{Catalog, Service, ServiceKind, resource_matches};
 use crate::config_dir::ConfigPaths;
 use crate::custom_services::CatalogSource;
 use crate::policy::{Decision, OpClass, ToolInfo, Verdict, decide};
@@ -547,6 +548,16 @@ impl<S: SecretStore, P: Provider> Gateway<S, P> {
             let key = secret_key(&account.service, &account.id);
             match self.secrets.get(&key) {
                 Ok(Some(credential)) => {
+                    // Before anything is renewed or sent: is this sign-in for the address
+                    // the service has now?
+                    if !fits_address(&catalog, service, &credential) {
+                        return Err(self.refuse(
+                            req,
+                            label,
+                            Block::new(WRONG_ADDRESS),
+                            OpClass::Unknown,
+                        ));
+                    }
                     let credential = self.renew_if_due(service, &key, credential);
                     Some((credential, key))
                 }
@@ -635,6 +646,42 @@ fn without_account(arguments: &Value) -> Value {
         ),
         None => arguments.clone(),
     }
+}
+
+/// What an agent is told when an account's sign-in was made for another address than the
+/// one its service has now. Fixed words: no address, no token.
+pub const WRONG_ADDRESS: &str = "This account was signed in for a different address than the one this service has now. Sign in again.";
+
+/// Was this saved sign-in made for the address the service has now?
+///
+/// A user-added service's address is in `added-services.json`, which any process of the
+/// same user can edit. Without this check, editing a service's address would make Nexus
+/// send an account's bearer token to the new address. The token record names the address it
+/// was issued for (`resource`); it must match the current one by the rule `nexus-auth` used
+/// at sign-in. A record with no `resource` is refused for an added service and allowed for
+/// a shipped one (their addresses are compiled in, and older records predate the field).
+/// Native services have fixed addresses and are not checked.
+fn fits_address(catalog: &Catalog, service: &Service, credential: &Secret) -> bool {
+    let ServiceKind::Remote { mcp_url } = &service.kind else {
+        return true;
+    };
+    let recorded = serde_json::from_str::<Value>(credential.expose().trim())
+        .ok()
+        .and_then(|record| {
+            record
+                .get("resource")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let Some(recorded) = recorded else {
+        return !catalog.is_added(&service.id);
+    };
+    let Ok(mut current) = Url::parse(mcp_url) else {
+        return false;
+    };
+    current.set_query(None);
+    current.set_fragment(None);
+    resource_matches(&current, &recorded)
 }
 
 fn sign_in_again(service: &Service) -> String {

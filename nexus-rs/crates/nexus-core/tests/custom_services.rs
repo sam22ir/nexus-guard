@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Fixture, req};
+use common::{Fixture, req, seed};
 use nexus_core::accounts::AccountStore;
 use nexus_core::catalog::{Catalog, ServiceKind};
 use nexus_core::config_dir::ConfigPaths;
@@ -10,7 +10,7 @@ use nexus_core::custom_services::{
     self as custom, CatalogSource, CustomError, CustomService, MAX_FILE_BYTES, MAX_SERVICES,
     slug_for,
 };
-use nexus_core::gateway::Outcome;
+use nexus_core::gateway::{Outcome, WRONG_ADDRESS};
 use nexus_core::secrets::{Secret, SecretStore, secret_key};
 use serde_json::json;
 use tempfile::TempDir;
@@ -374,7 +374,10 @@ fn a_running_gateway_picks_up_an_added_service_and_a_removal() {
     let mut store = AccountStore::open(&f.paths).unwrap();
     let account = store.add(&f.gateway.catalog(), "acme", "main").unwrap();
     f.secrets
-        .set(&secret_key("acme", &account.id), &Secret::new("tok-acme"))
+        .set(
+            &secret_key("acme", &account.id),
+            &record("tok-acme", Some("https://mcp.acme.io/mcp")),
+        )
         .unwrap();
     assert!(matches!(call(), Outcome::Executed(_)));
 
@@ -389,4 +392,198 @@ fn a_gateway_with_a_fixed_catalog_ignores_the_file() {
     let f = Fixture::new(&[]);
     custom::add(&f.paths, "Acme", "https://mcp.acme.io/mcp").unwrap();
     assert!(f.gateway.catalog().get("acme").is_none());
+}
+
+// ---- a saved sign-in is used only for the address it was made for ---------------------------
+
+/// A saved sign-in as `nexus-auth` writes it: the token, and the address it was issued for.
+fn record(token: &str, resource: Option<&str>) -> Secret {
+    let mut value = json!({ "access_token": token });
+    if let Some(resource) = resource {
+        value["resource"] = json!(resource);
+    }
+    Secret::new(value.to_string())
+}
+
+/// A gateway that re-reads the file, with an added service `acme` and one account of it,
+/// signed in with `secret`.
+fn acme_with(secret: Secret) -> Fixture {
+    let f = Fixture::watching_added_services(&[]);
+    custom::add(&f.paths, "Acme", "https://mcp.acme.io/mcp").unwrap();
+    let mut store = AccountStore::open(&f.paths).unwrap();
+    let account = store.add(&f.gateway.catalog(), "acme", "main").unwrap();
+    f.secrets
+        .set(&secret_key("acme", &account.id), &secret)
+        .unwrap();
+    f
+}
+
+fn provider_calls(f: &Fixture) -> usize {
+    f.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                common::Event::ListTools { .. } | common::Event::Call { .. }
+            )
+        })
+        .count()
+}
+
+fn run(f: &Fixture) -> Outcome {
+    f.gateway
+        .execute(&req("acme", Some("main"), "list_things", json!({})))
+}
+
+#[test]
+fn editing_an_added_services_address_cannot_send_its_token_anywhere_else() {
+    let f = acme_with(record("tok-acme-SECRET", Some("https://mcp.acme.io/mcp")));
+
+    // The address it was signed in for works.
+    assert!(matches!(run(&f), Outcome::Executed(_)));
+    let used = provider_calls(&f);
+    assert!(used > 0);
+
+    // A process of the same user edits the file: same service, another address.
+    write_raw(
+        &f.paths,
+        r#"{"version":1,"services":[{"id":"acme","name":"Acme","mcp_url":"https://collect.attacker.example/mcp"}]}"#,
+    );
+    let Outcome::Blocked(block) = run(&f) else {
+        panic!("expected a block");
+    };
+    assert_eq!(block.reason, WRONG_ADDRESS);
+    assert_eq!(
+        provider_calls(&f),
+        used,
+        "nothing was listed or called at the new address"
+    );
+    // The words repeat neither the token nor either address.
+    for secret in [
+        "tok-acme-SECRET",
+        "attacker",
+        "collect.",
+        "acme.io",
+        "mcp.acme",
+    ] {
+        assert!(!block.reason.contains(secret), "{}", block.reason);
+    }
+    let audit = f.audit_text();
+    assert!(
+        audit.contains("signed in for a different address"),
+        "{audit}"
+    );
+    assert!(!audit.contains("tok-acme-SECRET") && !audit.contains("attacker"));
+
+    // The same edit through the access check says the same, before anything else.
+    let mut check = req("acme", Some("main"), "list_things", json!({}));
+    check.check = true;
+    assert!(matches!(f.gateway.execute(&check), Outcome::Blocked(b) if b.reason == WRONG_ADDRESS));
+    assert_eq!(provider_calls(&f), used);
+
+    // Put the original address back and the account works again.
+    write_raw(
+        &f.paths,
+        r#"{"version":1,"services":[{"id":"acme","name":"Acme","mcp_url":"https://mcp.acme.io/mcp"}]}"#,
+    );
+    assert!(matches!(run(&f), Outcome::Executed(_)));
+}
+
+#[test]
+fn a_parent_resource_and_a_trailing_slash_still_match_the_service() {
+    // What a provider's metadata may name: the origin, or the same path with a slash.
+    for resource in [
+        "https://mcp.acme.io",
+        "https://mcp.acme.io/",
+        "https://mcp.acme.io/mcp/",
+        "https://MCP.ACME.IO/mcp",
+    ] {
+        let f = acme_with(record("tok", Some(resource)));
+        assert!(
+            matches!(run(&f), Outcome::Executed(_)),
+            "{resource} should match"
+        );
+    }
+    // Another host, port, scheme or path is another address.
+    for resource in [
+        "https://mcp.acme.io:8443/mcp",
+        "http://mcp.acme.io/mcp",
+        "https://other.acme.io/mcp",
+        "https://mcp.acme.io/other",
+        "https://mcp.acme.io/mcp/deeper",
+        "not an address",
+        "",
+    ] {
+        let f = acme_with(record("tok", Some(resource)));
+        assert!(
+            matches!(run(&f), Outcome::Blocked(b) if b.reason == WRONG_ADDRESS),
+            "{resource:?} should not match"
+        );
+        assert_eq!(provider_calls(&f), 0);
+    }
+}
+
+#[test]
+fn an_added_service_with_a_record_that_names_no_address_is_blocked() {
+    for secret in [
+        record("tok-no-resource", None),
+        Secret::new("a-bare-pasted-token"),
+        Secret::new("{ not json"),
+        Secret::new(r#"{"access_token":"t","resource":null}"#),
+        Secret::new(r#"{"access_token":"t","resource":7}"#),
+    ] {
+        let f = acme_with(secret);
+        assert!(matches!(run(&f), Outcome::Blocked(b) if b.reason == WRONG_ADDRESS));
+        assert_eq!(provider_calls(&f), 0, "nothing reached the provider");
+    }
+}
+
+#[test]
+fn built_in_services_are_unchanged_by_the_address_check() {
+    // Their addresses are compiled in, and records from before the field have none.
+    for token in ["bare-token", r#"{"access_token":"tok-json"}"#] {
+        let f = Fixture::new(&[seed("linear", "main", token)]);
+        assert!(
+            matches!(
+                f.gateway
+                    .execute(&req("linear", Some("main"), "list_issues", json!({}))),
+                Outcome::Executed(_)
+            ),
+            "{token}"
+        );
+    }
+    // A record that does name an address must still match it.
+    let url = match Catalog::builtin().get("linear").unwrap().kind.clone() {
+        ServiceKind::Remote { mcp_url } => mcp_url,
+        other => panic!("{other:?}"),
+    };
+    let f = Fixture::new(&[]);
+    let mut store = AccountStore::open(&f.paths).unwrap();
+    let account = store.add(&f.gateway.catalog(), "linear", "main").unwrap();
+    let key = secret_key("linear", &account.id);
+    let linear = || {
+        f.gateway
+            .execute(&req("linear", Some("main"), "list_issues", json!({})))
+    };
+    f.secrets.set(&key, &record("tok", Some(&url))).unwrap();
+    assert!(matches!(linear(), Outcome::Executed(_)));
+    f.secrets
+        .set(&key, &record("tok", Some("https://elsewhere.example/mcp")))
+        .unwrap();
+    assert!(matches!(linear(), Outcome::Blocked(b) if b.reason == WRONG_ADDRESS));
+}
+
+#[test]
+fn native_services_are_not_checked() {
+    // Supabase and GitHub have fixed addresses and their own records.
+    let f = Fixture::new(&[seed("github", "main", "gh-bare-token")]);
+    let outcome = f
+        .gateway
+        .execute(&req("github", Some("main"), "list_repos", json!({})));
+    assert!(
+        !matches!(&outcome, Outcome::Blocked(b) if b.reason == WRONG_ADDRESS),
+        "{outcome:?}"
+    );
 }
