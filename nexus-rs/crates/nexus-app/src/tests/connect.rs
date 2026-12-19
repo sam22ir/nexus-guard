@@ -727,3 +727,170 @@ fn origin_of_cuts_everything_but_scheme_and_host() {
     assert_eq!(origin_of("not an address"), None);
     assert_eq!(origin_of("://x"), None);
 }
+
+// ---- project .mcp.json files -----------------------------------------------------------
+
+/// The old Node server's entry, as it sits in a repository's `.mcp.json`: the address has a
+/// workspace id in its query, and there is a header naming the workspace.
+const OLD_PROJECT_FILE: &str = r#"{
+  "mcpServers": {
+    "nexus": {
+      "type": "http",
+      "url": "http://127.0.0.1:3939/mcp?workspace=ws_SECRET123",
+      "headers": { "X-Nexus-Workspace": "ws_SECRET123" }
+    },
+    "other": { "command": "other-server" }
+  }
+}
+"#;
+
+/// Words that must never reach a report: the old address, its query and its header.
+const LEAKS: [&str; 5] = [
+    "3939",
+    "workspace",
+    "ws_SECRET123",
+    "X-Nexus-Workspace",
+    "ws_",
+];
+
+struct Projects {
+    old: PathBuf,
+    clean: PathBuf,
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+/// Claude Code's settings list six project folders: one with the old entry in its own
+/// `.mcp.json`, one with a clean file, one with no file, one with a broken file, one with a
+/// commented (JSONC) file, and two that are not real absolute folders.
+fn projects(h: &Home) -> Projects {
+    let make = |name: &str, file: Option<&str>| {
+        let dir = h.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = file {
+            fs::write(dir.join(".mcp.json"), text).unwrap();
+        }
+        dir
+    };
+    let old = make("repo-old", Some(OLD_PROJECT_FILE));
+    let clean = make(
+        "repo-clean",
+        Some(r#"{"mcpServers":{"other":{"command":"x"}}}"#),
+    );
+    let missing = make("repo-missing", None);
+    let broken = make("repo-broken", Some("{ this is not json"));
+    let commented = make(
+        "repo-commented",
+        Some("{ // the old one\n \"mcpServers\": {\"nexus\": {}} }"),
+    );
+    let mut projects = serde_json::Map::new();
+    for dir in [&old, &clean, &missing, &broken, &commented] {
+        projects.insert(dir.display().to_string(), json!({}));
+    }
+    projects.insert(h.root.join("gone").display().to_string(), json!({}));
+    projects.insert("relative/repo".to_string(), json!({}));
+    write(
+        &file(h, AgentId::ClaudeCode),
+        &serde_json::to_string_pretty(&json!({ "projects": projects })).unwrap(),
+    );
+    let files = [&old, &clean, &missing, &broken, &commented]
+        .into_iter()
+        .map(|dir| {
+            let file = dir.join(".mcp.json");
+            let bytes = fs::read(&file).ok();
+            (file, bytes)
+        })
+        .collect();
+    Projects { old, clean, files }
+}
+
+fn assert_projects_untouched(projects: &Projects) {
+    for (file, bytes) in &projects.files {
+        assert_eq!(&fs::read(file).ok(), bytes, "{} changed", file.display());
+    }
+}
+
+#[test]
+fn a_project_mcp_json_with_an_old_nexus_entry_is_counted_and_never_touched() {
+    let h = home();
+    let p = projects(&h);
+
+    let seen = inspect(AgentId::ClaudeCode, &h.env, Some(target(TOKEN))).unwrap();
+    assert_eq!(seen.project_entries, 1, "only the old entry counts");
+    assert_eq!(seen.project_folders, vec![p.old.clone()]);
+    assert!(!seen.project_folders.contains(&p.clean));
+
+    let connected = connect(AgentId::ClaudeCode, &h.env, target(TOKEN), Replace::No).unwrap();
+    assert_eq!(connected.project_entries, 1);
+    assert_eq!(connected.project_folders, vec![p.old.clone()]);
+    assert_projects_untouched(&p);
+
+    // Running it again changes nothing and still says so.
+    let again = connect(AgentId::ClaudeCode, &h.env, target(TOKEN), Replace::No).unwrap();
+    assert_eq!(again.action, Action::Unchanged);
+    assert_eq!(again.project_folders, vec![p.old.clone()]);
+
+    let removed = disconnect(AgentId::ClaudeCode, &h.env, target(TOKEN)).unwrap();
+    assert_eq!(removed.action, Action::Removed);
+    assert_eq!(removed.project_entries, 1);
+    assert_eq!(removed.project_folders, vec![p.old.clone()]);
+    assert_projects_untouched(&p);
+
+    // Nothing a report holds has the old address, its query or its header.
+    let text = format!("{seen:?} {connected:?} {again:?} {removed:?}");
+    for leak in LEAKS {
+        assert!(!text.contains(leak), "a report has {leak:?}: {text}");
+    }
+}
+
+#[test]
+fn project_files_are_only_read_when_they_are_small_real_files_in_real_folders() {
+    let h = home();
+    let big = h.root.join("repo-big");
+    fs::create_dir_all(&big).unwrap();
+    // Valid JSON with a nexus entry, but far larger than a settings file should be.
+    let filler = " ".repeat(300 * 1024);
+    fs::write(
+        big.join(".mcp.json"),
+        format!(r#"{{"mcpServers":{{"nexus":{{}}}}{filler}}}"#),
+    )
+    .unwrap();
+    let dir_as_file = h.root.join("repo-dir");
+    fs::create_dir_all(dir_as_file.join(".mcp.json")).unwrap();
+    let bom = h.root.join("repo-bom");
+    fs::create_dir_all(&bom).unwrap();
+    fs::write(
+        bom.join(".mcp.json"),
+        "\u{feff}{\"mcpServers\":{\"nexus\":{}}}",
+    )
+    .unwrap();
+    let mut projects = serde_json::Map::new();
+    for dir in [&big, &dir_as_file, &bom] {
+        projects.insert(dir.display().to_string(), json!({}));
+    }
+    write(
+        &file(&h, AgentId::ClaudeCode),
+        &serde_json::to_string(&json!({ "projects": projects })).unwrap(),
+    );
+    let seen = inspect(AgentId::ClaudeCode, &h.env, None).unwrap();
+    assert_eq!(
+        seen.project_folders,
+        vec![bom.clone()],
+        "too big and not-a-file are skipped; a byte-order mark is fine"
+    );
+}
+
+#[test]
+fn only_claude_code_has_project_files_and_other_agents_report_none() {
+    let h = home();
+    let _ = projects(&h);
+    for agent in [
+        AgentId::Codex,
+        AgentId::OpenCode,
+        AgentId::Cursor,
+        AgentId::GeminiCli,
+    ] {
+        let seen = inspect(agent, &h.env, None).unwrap();
+        assert_eq!(seen.project_entries, 0, "{agent:?}");
+        assert!(seen.project_folders.is_empty());
+    }
+}

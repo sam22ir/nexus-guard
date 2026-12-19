@@ -154,6 +154,42 @@ pub struct Connection {
     pub state: ConnState,
     /// Projects with their own `nexus` entry (Claude Code), which override the global one.
     pub project_entries: usize,
+    /// The folders whose own `.mcp.json` has one: folder paths only, never an address.
+    pub project_folders: Vec<String>,
+}
+
+/// How many folders are named in text; the rest are counted.
+const FOLDERS_SHOWN: usize = 3;
+
+/// Plain words for "a project has its own `nexus` entry, which wins". Used by the Agents
+/// card and by the notice after connecting. Names folders (never what is in their files).
+pub fn overrides_text(count: usize, folders: &[String]) -> String {
+    let (who, where_, them) = if count == 1 {
+        ("1 project has its own", "that project", "it")
+    } else {
+        ("projects have their own", "those projects", "them")
+    };
+    let who = if count == 1 {
+        who.to_string()
+    } else {
+        format!("{count} {who}")
+    };
+    let mut text = format!(
+        "{who} nexus entry, and inside {where_} it takes priority over this one. Nexus never edits project files, so change or remove {them} yourself."
+    );
+    if !folders.is_empty() {
+        let shown: Vec<&str> = folders
+            .iter()
+            .take(FOLDERS_SHOWN)
+            .map(String::as_str)
+            .collect();
+        text.push_str(&format!(" In: {}", shown.join(", ")));
+        if folders.len() > FOLDERS_SHOWN {
+            text.push_str(&format!(" and {} more", folders.len() - FOLDERS_SHOWN));
+        }
+        text.push('.');
+    }
+    text
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +216,7 @@ impl Connection {
             file: String::new(),
             state: ConnState::Unknown,
             project_entries: 0,
+            project_folders: Vec::new(),
         }
     }
 }

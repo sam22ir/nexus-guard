@@ -51,6 +51,8 @@ If an agent already has a `nexus` entry pointing at the old server (port 3939), 
 2. Press it again and choose **Replace it**. Expect the entry replaced, a backup next to the file, and every other server in the file untouched.
 3. Press **Disconnect**. Expect only the `nexus` entry removed. (It does not bring the old entry back; the backup has it.)
 
+Project files: if a repository you use with Claude Code has its own `.mcp.json` with a `nexus` entry (the old server's, in this repository's root, for one), Claude Code uses that one inside that project instead of the one Nexus wrote. The Claude Code card names the folder (never the address) and says the project's entry takes priority. Open a session in that folder and run `/mcp`: record whether it shows the old `nexus`. Then remove or edit that entry yourself (Nexus never does) and check it shows the new one.
+
 ## 5. Re-running and editing
 
 1. Press **Connect** on an already-connected agent: "already set as wanted", no new backup file.

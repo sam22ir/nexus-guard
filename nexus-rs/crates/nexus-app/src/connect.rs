@@ -18,8 +18,12 @@
 //!   `scheme://host:port`.
 //! - The file is written `0600` (it now holds a token), by an atomic rename. A settings file
 //!   that is a symlink (dotfile managers) is written through the link, not replaced by it.
-//! - Project-level entries (Claude Code's `projects.*.mcpServers.nexus`) override the
-//!   user-level one. They are never edited, only counted, so the panel can say so.
+//! - Project-level entries override the user-level one: Claude Code's
+//!   `projects.*.mcpServers.nexus` in its own settings file, and a `nexus` entry in the
+//!   `.mcp.json` of any project folder it lists. They are never edited, only counted (and
+//!   the folders named), so the panel can say so. The `.mcp.json` files are only read: a
+//!   missing, unreadable, oversized or unparseable one is skipped, and no report ever
+//!   carries what is in one (the old server's address has a workspace id in its query).
 //!
 //! Every path comes from the [`AgentEnv`] passed in; nothing here reads the environment.
 
@@ -55,9 +59,32 @@ pub struct Inspection {
     pub file: PathBuf,
     pub file_exists: bool,
     pub state: EntryState,
-    /// Projects that carry their own `nexus` entry (Claude Code only).
+    /// Projects that carry their own `nexus` entry (Claude Code only), in the settings
+    /// file or in a project folder's `.mcp.json`.
     pub project_entries: usize,
+    /// The folders whose own `.mcp.json` has one. Folder paths only.
+    pub project_folders: Vec<PathBuf>,
 }
+
+/// Project-level `nexus` entries found while reading the settings file: they take priority
+/// over the user-level one, and Nexus never edits them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overrides {
+    /// Projects listed in the settings file that have their own `nexus` entry there.
+    pub in_settings: usize,
+    /// Project folders whose `.mcp.json` has a `nexus` entry. Folder paths only.
+    pub folders: Vec<PathBuf>,
+}
+
+impl Overrides {
+    pub fn count(&self) -> usize {
+        self.in_settings + self.folders.len()
+    }
+}
+
+/// How many project folders are looked in, and the largest `.mcp.json` that is read.
+const MAX_PROJECT_FOLDERS: usize = 100;
+const MAX_PROJECT_FILE_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replace {
@@ -123,6 +150,7 @@ pub struct Change {
     /// The copy of the old file, when the file existed and was changed.
     pub backup: Option<PathBuf>,
     pub project_entries: usize,
+    pub project_folders: Vec<PathBuf>,
 }
 
 /// What to write.
@@ -258,8 +286,8 @@ pub fn inspect(
     let file = resolve_target(&spec.file)?;
     let text = read_text(&file)?;
     let file_exists = text.is_some();
-    let (state, project_entries) = match (&text, spec.format) {
-        (None, _) => (EntryState::Absent, 0),
+    let (state, overrides) = match (&text, spec.format) {
+        (None, _) => (EntryState::Absent, Overrides::default()),
         (Some(text), Format::Json) => {
             let doc = JsonDoc::parse(text)?;
             check_layout(agent, &doc.root)?;
@@ -270,7 +298,7 @@ pub fn inspect(
                 },
                 None => EntryState::Absent,
             };
-            (state, project_entries(agent, &doc.root))
+            (state, project_overrides(agent, &doc.root))
         }
         (Some(text), Format::Toml) => {
             let doc = parse_toml(text)?;
@@ -278,14 +306,15 @@ pub fn inspect(
                 Some(entry) => classify_toml(entry, target),
                 None => EntryState::Absent,
             };
-            (state, 0)
+            (state, Overrides::default())
         }
     };
     Ok(Inspection {
         file: spec.file,
         file_exists,
         state,
-        project_entries,
+        project_entries: overrides.count(),
+        project_folders: overrides.folders,
     })
 }
 
@@ -303,7 +332,10 @@ pub fn connect(
     let old = read_text(&file)?;
     let (edit, projects) = match spec.format {
         Format::Json => connect_json(agent, old.as_deref(), target, replace)?,
-        Format::Toml => (connect_toml(old.as_deref(), target, replace)?, 0),
+        Format::Toml => (
+            connect_toml(old.as_deref(), target, replace)?,
+            Overrides::default(),
+        ),
     };
     finish(
         agent,
@@ -332,11 +364,12 @@ pub fn disconnect(
             file: spec.file,
             backup: None,
             project_entries: 0,
+            project_folders: Vec::new(),
         });
     };
     let (edit, projects) = match spec.format {
         Format::Json => disconnect_json(agent, old_text, target)?,
-        Format::Toml => (disconnect_toml(old_text, target)?, 0),
+        Format::Toml => (disconnect_toml(old_text, target)?, Overrides::default()),
     };
     finish(
         agent,
@@ -377,9 +410,10 @@ fn finish(
     file: &Path,
     old: Option<&str>,
     edit: Edit,
-    project_entries: usize,
+    overrides: Overrides,
     now: u64,
 ) -> Result<Change, ConnectError> {
+    let project_entries = overrides.count();
     let Some(new_text) = edit.new_text else {
         return Ok(Change {
             agent,
@@ -387,6 +421,7 @@ fn finish(
             file: spec.file.clone(),
             backup: None,
             project_entries,
+            project_folders: overrides.folders,
         });
     };
     let mut backup = None;
@@ -404,6 +439,7 @@ fn finish(
         file: spec.file.clone(),
         backup,
         project_entries,
+        project_folders: overrides.folders,
     })
 }
 
@@ -545,23 +581,58 @@ fn check_layout(agent: AgentId, root: &Map<String, Value>) -> Result<(), Connect
     Ok(())
 }
 
-fn project_entries(agent: AgentId, root: &Map<String, Value>) -> usize {
+fn project_overrides(agent: AgentId, root: &Map<String, Value>) -> Overrides {
+    let mut found = Overrides::default();
     if agent != AgentId::ClaudeCode {
-        return 0;
+        return found;
     }
-    root.get("projects")
-        .and_then(Value::as_object)
-        .map(|projects| {
-            projects
-                .values()
-                .filter(|p| {
-                    p.get("mcpServers")
-                        .and_then(Value::as_object)
-                        .is_some_and(|m| m.contains_key(ENTRY_NAME))
-                })
-                .count()
+    let Some(projects) = root.get("projects").and_then(Value::as_object) else {
+        return found;
+    };
+    for project in projects.values() {
+        if project
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key(ENTRY_NAME))
+        {
+            found.in_settings += 1;
+        }
+    }
+    // The project's own `.mcp.json` is read, never written. Only a listed folder that is an
+    // absolute path to a real directory is looked in, and only so many.
+    for folder in projects.keys().take(MAX_PROJECT_FOLDERS) {
+        let folder = Path::new(folder);
+        if folder.is_absolute()
+            && folder.is_dir()
+            && project_file_has_nexus(&folder.join(".mcp.json"))
+        {
+            found.folders.push(folder.to_path_buf());
+        }
+    }
+    found
+}
+
+/// Whether this `.mcp.json` has `mcpServers.nexus`. Anything that stops it being read
+/// (missing, too big, not UTF-8, not JSON) counts as "no": a project file is somebody else's.
+fn project_file_has_nexus(file: &Path) -> bool {
+    let Ok(meta) = fs::metadata(file) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX_PROJECT_FILE_BYTES {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(file) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| {
+            v.get("mcpServers")
+                .and_then(Value::as_object)
+                .map(|m| m.contains_key(ENTRY_NAME))
         })
-        .unwrap_or(0)
+        .unwrap_or(false)
 }
 
 fn bearer(target: Target<'_>) -> String {
@@ -645,13 +716,13 @@ fn connect_json(
     old: Option<&str>,
     target: Target<'_>,
     replace: Replace,
-) -> Result<(Edit, usize), ConnectError> {
+) -> Result<(Edit, Overrides), ConnectError> {
     let mut doc = match old {
         Some(text) => JsonDoc::parse(text)?,
         None => JsonDoc::empty(),
     };
     check_layout(agent, &doc.root)?;
-    let projects = project_entries(agent, &doc.root);
+    let projects = project_overrides(agent, &doc.root);
     let wanted = agent.json_entry(target.url, &bearer(target));
     let wanted_map = wanted.as_object().cloned().unwrap_or_default();
 
@@ -690,10 +761,10 @@ fn disconnect_json(
     agent: AgentId,
     old: &str,
     target: Target<'_>,
-) -> Result<(Edit, usize), ConnectError> {
+) -> Result<(Edit, Overrides), ConnectError> {
     let mut doc = JsonDoc::parse(old)?;
     check_layout(agent, &doc.root)?;
-    let projects = project_entries(agent, &doc.root);
+    let projects = project_overrides(agent, &doc.root);
     let Some(entry) = doc
         .servers(agent)
         .and_then(|servers| servers.get(ENTRY_NAME))

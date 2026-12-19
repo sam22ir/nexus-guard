@@ -488,6 +488,7 @@ fn with_agent(m: &mut Model, state: crate::agents::ConnState) {
                 file: "/home/test/.claude.json".to_string(),
                 state,
                 project_entries: 0,
+                project_folders: Vec::new(),
             },
         }]),
         NOW,
@@ -739,4 +740,29 @@ fn the_notice_does_not_swallow_clicks_on_the_page_under_it() {
     let mut sim = drawn(&m);
     sim.click("Dismiss").unwrap();
     assert!(matches!(messages(sim).as_slice(), [Msg::DismissNotice]));
+}
+
+#[test]
+fn the_agent_card_names_a_project_folder_that_overrides_nexus() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    update(
+        &mut m,
+        Msg::AgentsLoaded(vec![DetectedAgent {
+            id: AgentId::ClaudeCode,
+            installed: true,
+            found: "x".to_string(),
+            connection: Connection {
+                file: "/home/test/.claude.json".to_string(),
+                state: crate::agents::ConnState::Connected,
+                project_entries: 1,
+                project_folders: vec!["/home/test/repo-old".to_string()],
+            },
+        }]),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    let expected = "1 project has its own nexus entry, and inside that project it takes priority over this one. Nexus never edits project files, so change or remove it yourself. In: /home/test/repo-old.";
+    assert!(sim.find(expected).is_ok());
 }

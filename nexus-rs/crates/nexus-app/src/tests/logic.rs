@@ -1164,6 +1164,7 @@ fn change(kind: ChangeKind, backup: Option<&str>, project_entries: usize) -> Age
         file: "/home/test/.claude.json".to_string(),
         backup: backup.map(str::to_string),
         project_entries,
+        project_folders: Vec::new(),
     }
 }
 
@@ -1195,6 +1196,7 @@ fn connecting_needs_a_running_server_and_asks_before_replacing_another_entry() {
             what: "http://127.0.0.1:3939/mcp".to_string(),
         },
         project_entries: 0,
+        project_folders: Vec::new(),
     };
     assert!(step(&mut m, Msg::ConnectAgent(AgentId::ClaudeCode)).is_empty());
     assert!(matches!(m.dialog, Some(Dialog::ConfirmReplace { .. })));
@@ -1243,7 +1245,12 @@ fn the_notice_after_connecting_says_what_changed_and_where_the_backup_is() {
     );
     assert!(notice.text.contains("Connected Claude Code"));
     assert!(notice.text.contains("/home/test/.claude.json.bak"));
-    assert!(notice.text.contains("2 of your Claude Code projects have"));
+    assert!(
+        notice
+            .text
+            .contains("2 projects have their own nexus entry")
+    );
+    assert!(notice.text.contains("takes priority"));
     assert!(
         notice
             .text

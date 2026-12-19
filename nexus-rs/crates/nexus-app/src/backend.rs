@@ -358,6 +358,7 @@ impl RealBackend {
                     EntryState::Other { what } => ConnState::Elsewhere { what },
                 },
                 project_entries: seen.project_entries,
+                project_folders: folder_texts(&seen.project_folders),
             },
             Err(error) => Connection {
                 file,
@@ -365,9 +366,14 @@ impl RealBackend {
                     why: error.to_string(),
                 },
                 project_entries: 0,
+                project_folders: Vec::new(),
             },
         }
     }
+}
+
+fn folder_texts(folders: &[PathBuf]) -> Vec<String> {
+    folders.iter().map(|p| p.display().to_string()).collect()
 }
 
 fn change_of(change: connect::Change) -> AgentChange {
@@ -382,6 +388,7 @@ fn change_of(change: connect::Change) -> AgentChange {
         file: change.file.display().to_string(),
         backup: change.backup.map(|p| p.display().to_string()),
         project_entries: change.project_entries,
+        project_folders: folder_texts(&change.project_folders),
     }
 }
 

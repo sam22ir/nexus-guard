@@ -789,10 +789,9 @@ fn agents(model: &Model) -> El<'_> {
         }
         if conn.project_entries > 0 {
             info = info.push(
-                text(format!(
-                    "{} of its projects {} their own nexus entry, which overrides this one. Nexus does not edit project files.",
+                text(crate::agents::overrides_text(
                     conn.project_entries,
-                    if conn.project_entries == 1 { "has" } else { "have" },
+                    &conn.project_folders,
                 ))
                 .size(12)
                 .style(style::toned(Tone::Warn)),

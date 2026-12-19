@@ -159,6 +159,7 @@ pub struct AgentChange {
     pub file: String,
     pub backup: Option<String>,
     pub project_entries: usize,
+    pub project_folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1289,10 +1290,11 @@ pub fn agents_notice(reports: &[AgentReport]) -> Notice {
                 }
                 if change.project_entries > 0 {
                     extra.push_str(&format!(
-                        " {} of your {name} projects {} their own nexus entry, which overrides this one; Nexus left {} alone.",
-                        change.project_entries,
-                        if change.project_entries == 1 { "has" } else { "have" },
-                        if change.project_entries == 1 { "it" } else { "them" },
+                        " Warning: {}",
+                        crate::agents::overrides_text(
+                            change.project_entries,
+                            &change.project_folders
+                        )
                     ));
                 }
             }

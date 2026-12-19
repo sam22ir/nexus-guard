@@ -983,3 +983,58 @@ async fn starting_the_service_is_refused_while_another_server_already_answers() 
     h.until("set up", |m| m.service_busy.is_none()).await;
     assert_eq!(h.service.calls(), vec!["register(false)".to_string()]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_with_its_own_old_entry_is_named_by_folder_and_never_by_address() {
+    let mut h = Harness::new();
+    let token = pretend_server(&mut h);
+    let repo = h.home.join("repo-old");
+    std::fs::create_dir_all(&repo).unwrap();
+    let old = r#"{"mcpServers":{"nexus":{"type":"http","url":"http://127.0.0.1:3939/mcp?workspace=ws_SECRET123","headers":{"X-Nexus-Workspace":"ws_SECRET123"}}}}"#;
+    std::fs::write(repo.join(".mcp.json"), old).unwrap();
+    std::fs::write(
+        claude_file(&h),
+        serde_json::json!({ "projects": { repo.display().to_string(): {} } }).to_string(),
+    )
+    .unwrap();
+
+    h.send(Msg::Navigate(Screen::Agents));
+    h.until("the agents to load", |m| {
+        m.agents
+            .iter()
+            .any(|a| a.id == AgentId::ClaudeCode && a.connection.project_entries == 1)
+    })
+    .await;
+    let seen = h
+        .model
+        .agents
+        .iter()
+        .find(|a| a.id == AgentId::ClaudeCode)
+        .unwrap();
+    assert_eq!(
+        seen.connection.project_folders,
+        vec![repo.display().to_string()]
+    );
+
+    h.send(Msg::ConnectAgent(AgentId::ClaudeCode));
+    h.until("the notice", |m| m.notice.is_some()).await;
+    h.settle().await;
+    let text = h.model.notice.clone().unwrap().text;
+    assert!(text.contains(&repo.display().to_string()), "{text}");
+    assert!(text.contains("takes priority"), "{text}");
+    assert!(text.contains("change or remove"), "{text}");
+    for leak in [
+        "3939",
+        "workspace",
+        "ws_SECRET123",
+        "X-Nexus-Workspace",
+        token.as_str(),
+    ] {
+        assert!(!text.contains(leak), "the notice has {leak:?}: {text}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".mcp.json")).unwrap(),
+        old,
+        "the project's file is untouched"
+    );
+}
