@@ -1,6 +1,6 @@
 # Nexus v1: account bucket, rebuilt in Rust
 
-Status: proposed, 2026-12-17. M1 (`nexus-core`) and M2 (`nexus-mcp`, `nexus serve`) are built; the rest is not. This plan replaces the project-based model in `CONTEXT.md` for v1 only; `CONTEXT.md` and `docs/DECISIONS.md` stay as they are until this plan is accepted.
+Status: built through M6, alpha (2026-12-19). M1 to M5 are merged; M6 (open-source preparation) is on branch `rust-oss-m6`. This plan describes v1, which replaced the project-based model of the old Node and Tauri app; `CONTEXT.md` and `docs/DECISIONS.md` now describe v1 (the old ones are in `docs/old-app/`). Where this plan and the code disagree, the code and its tests are right.
 
 ## What v1 is
 
@@ -60,14 +60,14 @@ Credentials and audit:
 
 ## Workspace layout
 
-The workspace root is `nexus-rs/` at the top of the repository, self-contained and separate from `src-tauri/`, `mcp/`, `src/` and `spike/`.
+The workspace root is `nexus-rs/` at the top of the repository and is self-contained. The old `src-tauri/`, `mcp/` and `src/` folders were removed in M6 (see "M6 decisions"); the spike folder named in M0 is not in the tree. Parts of this plan still name them as the place something was ported from.
 
 ```text
 nexus-rs/
   Cargo.toml            workspace
   crates/
     nexus-core/         accounts, policy, audit, config dir, keychain, the refresh hook (no network code)
-      data/services.json  the 24-service catalog (a copy of mcp/services.json), bundled with include_str!
+      data/services.json  the 24-service catalog (the old `mcp/services.json`, copied here; M6 removed the original), bundled with include_str!
     nexus-mcp/          MCP server (HTTP) and upstream MCP client; depends on nexus-core
     nexus-auth/         sign-in: generic MCP OAuth, Supabase, GitHub device flow, token refresh; depends on nexus-core
     nexus-app/          one binary, `nexus`: `nexus serve` (MCP server, built in M2) and the iced control panel (M4); M5 adds agent connect, the login service and update checking
@@ -298,7 +298,58 @@ The match is loose (a fragment inside the name), so a guess that is a substring 
 - Whether a Linux machine without a Secret Service, or with a locked keyring, behaves well when the server needs a token: the smoke test does not read a token from the keychain.
 - Tab reaches only text inputs (iced 0.14); screen readers. Unchanged from M4.
 
+## M6 decisions (2026-12-19)
+
+### What was built
+
+Branch `rust-oss-m6`, one commit per step. Nothing here touched a real home folder, keychain, agent settings, login service or config folder, and nothing was signed, tagged, released or made public.
+
+- **Parity checklist (`docs/parity-checklist.md`).** Every old Tauri command, Node tool, UI label and Node test title is mapped to a v1 feature and test, or to a reason it was dropped. Six rows are MISSING, each explained: **M-1** user-added services in the panel (`Catalog::add_custom` exists, `added-services.json` has no reader or writer; about a day), **M-2** revoke at the provider when an account is removed (needs per-provider work, after the real sign-in run), **M-3** download and install an update (needs the user: key, host, signed installer), **M-4** wiring the app icon (about two hours), **M-5** installers, signing and the release workflow (the user), **M-6** the diff view before first connect (about three hours; the user decides).
+- **Old stack removed with `git rm`.** `src/`, `src-tauri/` (its icons moved to `nexus-rs/packaging/icons/`), `mcp/`, `prototype/`, `scripts/`, `public/`, the Node and Vite files (`package.json`, lock file, `vite.config.ts`, `tsconfig*.json`, `index.html`), `nexus-guard-desktop.sh`, and agent-tool state: `agent/`, `.agents/`, `.claude/`, `.codex/`, `.freebuff/`, `.vscode/`, `opencode.json`, `skills-lock.json`, `.mcp.json`. The old design history moved to `docs/old-app/` with a one-line "History:" note on each file.
+- **Docs rewritten for v1.** `README.md`, `AGENTS.md`, `CONTEXT.md`, `docs/DECISIONS.md` (a new v1 log; the old one is `docs/old-app/DECISIONS.md`), `docs/github-app-setup.md`, `docs/launch-services.md`, `nexus-rs/README.md` and `nexus-rs/packaging/README.md`. `.gitignore` covers build output, local config, audit logs and worktrees.
+- **CI.** `.github/workflows/ci.yml` runs only the Rust jobs on Linux, macOS and Windows: `cargo fmt --all --check`, clippy with warnings denied (default features and `nexus-app/demo`), and `cargo test --workspace`. Every action is pinned to a full commit SHA with its version in a comment, the workflow has `permissions: contents: read`, and checkout does not keep credentials. `.github/dependabot.yml` covers cargo, GitHub Actions and the website's npm. `docs/release-workflow-draft.md` says what a new release workflow needs.
+- **Licence.** `LICENSE-MIT` and `LICENSE-APACHE`, and `license = "MIT OR Apache-2.0"` in the workspace (all four crates inherit it). The dependency tree was read: every licence is permissive; the `GPL`/`LGPL` hits (`r-efi`, `self_cell`) are `OR` alternatives.
+- **`SECURITY.md`, `CONTRIBUTING.md`.** `SECURITY.md` gives the threat model and the accepted risks, and asks for reports through GitHub private vulnerability reporting (no email address is invented). `CONTRIBUTING.md` has the build, test and style rules, including that tests never touch the machine and never hold a real secret.
+- **Scrub.** The owner's first name in the demo data and tests became "Alex" (seven places); the four Activity screenshots that showed it were regenerated with the demo tour. Real project names in the old docs became Project A to D and a country name became "the owner's country".
+- **Audit closure (`docs/audit-closure.md`).** One line per High and Medium finding of the earlier audit (3 High, 38 Medium, 45 Low, 5 unconfirmed): fixed where, accepted why, or open for the user. Two fixes came out of it: `read_scopes` in `nexus-auth/src/discovery.rs` now refuses any scope whose words include a write word (a longer list: update, create, edit, send, post, push, delete, admin, owner and others), with tests for `issues:read_update` and similar; and the website worker answers a duplicate waitlist email the same way as a new one, so the form cannot be used to find out who signed up (not built or deployed).
+- **Clean-checkout test.** A fresh clone of the branch, on Linux, with only what `README.md` says: `cargo build --release -p nexus-app` (about 9 minutes), `cargo test --workspace` (every test binary passed), `nexus serve` against a temporary config folder (a 401 without the token, a private token file), `packaging/build-bundle.sh` from that release binary and `packaging/smoke-test.sh` on the unpacked bundle (passed), and the `--demo` panel from the README (opens and stays up). The real config folder was not created or changed.
+
+### Decisions
+
+- **Licence: MIT OR Apache-2.0, proposed.** It is what the Rust ecosystem uses and iced is MIT. It is not final until the owner confirms both the licence and the copyright holder; `LICENSE-MIT` says "Nexus Guard contributors" as a placeholder, and the README has a maintainer note to remove before publishing.
+- **Personal and agent-tool files are removed, not kept.** They describe one person's machine (`.mcp.json`, `.codex`, `opencode.json`, `.freebuff`, the launcher script) or are third-party agent-skill copies whose licence is unclear (the HeroUI and taste skills).
+- **No Linux package step in CI.** The windowing and probing crates build with no dev packages and an empty `pkg-config` path (tested), so the apt step was dropped; the README says what a Linux machine needs at run time (X11 or Wayland, `xkbcommon`, a Secret Service).
+- **The CI job keeps the id `test`**, so a branch-protection rule that names the check keeps matching.
+- **`dtolnay/rust-toolchain` is pinned by the commit of its `stable` branch** with `toolchain: stable`, because it has no release tags. It moves only when someone updates the pin.
+- **The npm ecosystem for the website was added to Dependabot** (not asked for), because the website has its own `package.json` and open advisories.
+- **`nexus guard website/` stays, flagged stale.** It describes the old project-bound product, its `release.json` points at old v0.2.0 installers, a screenshot and `App.tsx` show real project names and an old repository address, and `wrangler.jsonc` holds a D1 `database_id` (an identifier, not a secret). Deleting a site the owner may still deploy was not mine to decide.
+- **`release.yml` is untouched and stale** (it builds the old Tauri app). It must be replaced by hand before any tag (`docs/release-workflow-draft.md`).
+- **History is not rewritten.** See "What stays in git history".
+
+### What stays in git history
+
+113 commits when the history was scanned. No token, key or password pattern was found in any of them. What is there: files that once held one person's machine paths or ids (`.mcp.json`, `.codex/config.toml`, `opencode.json`, `.freebuff/project-id`, `nexus-guard-desktop.sh`, `.claude/launch.json`), absolute `/home/...` paths in old files, the author name and email on every commit (three spellings of one name), the old Node and Tauri source, and the old project names. Making the repository public publishes all of it. Rewriting history is the owner's call (a new repository from a squash of the current tree is the simplest way); nothing here did it.
+
+### Rules in this plan that proved wrong or thin
+
+- **The M6 row said "licence chosen, local files scrubbed".** The licence is only proposed, and the tree is scrubbed but history is not (above).
+- **"CI actions pinned to SHAs" covers `ci.yml` only.** `release.yml` still uses unpinned actions and a stale build, and may not be edited in an ordinary change.
+- **The README said a Linux machine needs development packages to build.** It does not; the claim came from the old Tauri build.
+- **"Local files scrubbed" cannot cover other worktrees.** An old tracked `.mcp.json` may sit in a worktree made before M6; `SECURITY.md` lists it as an accepted risk.
+
+### Not verified in M6
+
+- The new `ci.yml` has not run on GitHub: a push of a feature branch does not trigger it, so the first run is the pull request. The SHAs were resolved with `gh api`, not by running the workflow on three systems.
+- GitHub has not validated `dependabot.yml` (the website entry's path, `/nexus guard website`, has a space in it).
+- The README steps were exercised on Linux only.
+- Only 4 of the 30 pictures in `docs/ui-screenshots` were regenerated; the other 26 were looked at and left.
+- The website worker change is not built, tested or deployed.
+- `cargo audit` was not run and the website's npm advisories are open (`docs/audit-closure.md`, F87).
+- Private vulnerability reporting is not enabled (a setting only the owner can change).
+
 ## What moves from today's Rust
+
+History: the source named in this table (`src-tauri/src`, `mcp/`) was removed in M6. Read it in git history before the M6 commits.
 
 | Move into `nexus-core` | Source (src-tauri/src) |
 |---|---|
@@ -360,7 +411,7 @@ Native needs: lists, secret text input, modal confirms, open browser, clipboard,
 | M3 | OAuth, GitHub, Supabase flows end to end (built and tested with fakes; the real-account run is `docs/m3-manual-test.md`) | one real account per flow connected and used |
 | M4 | `nexus-app` screens (built, tested with fakes and driven in a real window; no real sign-in yet, see "M4 decisions") | all v1 flows work without a terminal: met in the code by M5 (the panel sets up and starts the server); not yet run on a real service manager, agent, macOS or Windows |
 | M5 | Agent connect, login service, unsigned packaging scripts, update checking (check-only); see "M5 decisions" | a bundle passes the serve smoke test (Linux run by hand; all three in `cargo test`). **Not done:** signing, installers, downloading an update, real agent and real service runs |
-| M6 | Open-source prep | licence chosen, local files scrubbed, `SECURITY.md`, CI actions pinned to SHAs |
+| M6 | Open-source prep; see "M6 decisions" | built on branch `rust-oss-m6`: old stack removed, CI pinned, licence files, `SECURITY.md`, audit closed, clean checkout builds and passes. **Not done (the owner):** confirm the licence and holder, enable private vulnerability reporting, replace `release.yml`, decide on history, make the repository public |
 
 ## Spike (M0)
 
@@ -379,7 +430,7 @@ Not yet checked: typing in the search boxes, the filter buttons, save and remove
 
 ## Open questions
 
-1. Licence. MIT or Apache-2.0 is simplest. Slint's free licence is GPLv3, which would force the app to be GPL.
+1. Licence. Proposed in M6: MIT OR Apache-2.0 (files and Cargo in place; iced is MIT, so nothing forces a copyleft licence). The owner confirms the licence and the copyright holder before the repository goes public.
 2. Existing keychain entries are keyed by project. Plan: no migration; this is alpha, users re-add accounts. Confirm.
 3. Reinstate "limit to one resource" in v1.1 as a per-account scope. 9 existing tests cover the idea.
 4. Is the bearer token plus a random port enough for local access, or should the server use a Unix socket where the agent supports it? (M2 built the token and port; the token sits in plain text in each agent's own config file, so it protects against browsers and unrelated processes, not against a reader of that file. A Unix socket would not change that.)
@@ -404,7 +455,9 @@ Each milestone runs in a fresh session, so anything not written here is lost. Up
 - **M4 → M5 (closed in code):** the panel writes the agent files (Claude Code, Codex, OpenCode, Cursor, Gemini CLI), sets up and starts the login service, and no longer shows `nexus serve`. Still open: connect a real agent and read the audit name it sends (`agents.rs` fragments: only Gemini's is confirmed from source), and run the service on a real systemd, launchd and Task Scheduler (`docs/m5-manual-test.md`).
 - **M4 → later:** keyboard access (iced 0.14 gives focus to text inputs only) and screen readers. Revisit when iced adds focusable buttons, or if a custom focus layer is cheap. (The banner that pushed the page down is fixed.)
 - **M5 (closed):** `claude mcp add --header` is not used: files are written directly. `nexus serve` is in the single `nexus-app` binary and the service runs that same program. `request_access` keeps its audit line, marked `check: true` (see "M5 decisions").
-- **M5 → M6 (needs the user):** a signing identity per system and the CI secrets; the update key pair (generate offline, put the public half in `UPDATE_PUBLIC_KEY_B64` and the address in `UPDATE_MANIFEST_URL`, both in `update.rs`) and somewhere to host bundles and the signed manifest; `.msi`/`.dmg`/`.AppImage` wrappers if wanted; an optional CI smoke step that builds the unsigned bundle (it needs no secrets but a release build per OS is slow); hiding the Windows console window at log-on; downloading an update (needs the hash from a verified manifest and a signed installer). Cursor's header support is still unconfirmed.
+- **M5 → M6 (still needs the user; M6 changed none of it):** a signing identity per system and the CI secrets; the update key pair (generate offline, put the public half in `UPDATE_PUBLIC_KEY_B64` and the address in `UPDATE_MANIFEST_URL`, both in `update.rs`) and somewhere to host bundles and the signed manifest; `.msi`/`.dmg`/`.AppImage` wrappers if wanted; an optional CI smoke step that builds the unsigned bundle (it needs no secrets but a release build per OS is slow); hiding the Windows console window at log-on; downloading an update (needs the hash from a verified manifest and a signed installer). Cursor's header support is still unconfirmed.
 - **M5 → later:** a person who set the server up by hand and then presses "Set up" gets a service that is registered but not started, so after a reboot the service starts and the hand-started copy is gone; that is the intended end state but the panel does not explain it beyond "The server is running now, but it was not started by this service". Backups next to agent files accumulate.
-- **M6:** `SECURITY.md` records that Nexus trusts an upstream service's tool annotations as an accepted risk, and that the keychain does not protect against a hostile process of the same user on Linux and Windows.
+- **M6 (closed in the repository):** `SECURITY.md` records that Nexus trusts an upstream service's tool annotations as an accepted risk, and that the keychain does not protect against a hostile process of the same user on Linux and Windows.
+- **M6 → the owner (nothing here can do these):** confirm the licence and the copyright holder (`LICENSE-MIT`, README maintainer note); enable GitHub private vulnerability reporting (`SECURITY.md` points at it); replace `.github/workflows/release.yml` before any tag (`docs/release-workflow-draft.md`) and set up signing identities and the update key pair; decide whether to rewrite or squash history before making the repository public; make it public; run `docs/m3-manual-test.md` (real sign-ins) and `docs/m5-manual-test.md` (real agents and services).
+- **M6 → next code work:** the six MISSING rows of `docs/parity-checklist.md` (M-1 user-added services, M-2 revoke at the provider, M-3 update download, M-4 app icon, M-5 installers and signing, M-6 diff view). Also the website: rewrite it for v1, remove the stale `release.json` and real project names, redeploy, and confirm the worker change; and run `cargo audit` and `npm audit`.
 - **Anytime:** a remote `execute` opens two upstream sessions per call; reuse them if it shows up in practice.
