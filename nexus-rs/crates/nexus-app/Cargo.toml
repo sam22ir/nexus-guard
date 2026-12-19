@@ -1,6 +1,6 @@
 [package]
 name = "nexus-app"
-description = "The nexus program: `nexus serve` runs the MCP server (the control panel joins it in a later milestone)"
+description = "The nexus program: `nexus serve` runs the MCP server, and with no arguments it opens the control panel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,12 +9,39 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "nexus_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "nexus"
 path = "src/main.rs"
+
+[features]
+# Off in release builds. Adds `--demo` (an in-memory keychain and a pretend sign-in, for
+# screenshots and demos) and `--tour <dir>` (saves a picture of every screen).
+demo = ["dep:png"]
 
 [dependencies]
 nexus-core = { path = "../nexus-core" }
 nexus-auth = { path = "../nexus-auth" }
 nexus-mcp = { path = "../nexus-mcp" }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "sync"] }
+iced = { version = "=0.14.0", default-features = false, features = [
+  "tiny-skia",
+  "crisp",
+  "web-colors",
+  "tokio",
+  "linux-theme-detection",
+  "x11",
+  "wayland",
+] }
+open = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = { version = "0.18", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "sync", "macros"] }
+iced_test = "=0.14.0"

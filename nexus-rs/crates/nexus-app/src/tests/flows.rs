@@ -1,0 +1,598 @@
+//! The model and the real backend together, over a temporary folder.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use nexus_auth::AuthError;
+use nexus_core::accounts::AccountStore;
+use nexus_core::audit::{AuditLog, AuditRecord, DEFAULT_MAX_BYTES};
+use nexus_core::policy::{Mode, Verdict};
+use nexus_core::secrets::{MemorySecretStore, Secret, SecretError, SecretStore, secret_key};
+
+use crate::agents::{AgentEnv, AgentId, call_summary, detect};
+use crate::backend::{Backend, LinkOpener, SystemOpener};
+use crate::fake::Outcome;
+use crate::model::*;
+use crate::prefs::{self, Prefs, ThemePref};
+use crate::server::{self, ServerStatus};
+use crate::tests::harness::Harness;
+use crate::viewmodel::visible_activity;
+
+fn flush(h: &Harness, service: &str, label: &str) -> Option<nexus_core::accounts::Account> {
+    h.store()
+        .accounts()
+        .iter()
+        .find(|a| a.service == service && a.label == label)
+        .cloned()
+}
+
+fn phase(h: &Harness) -> AddPhase {
+    h.model.add_dialog().expect("dialog").phase.clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adding_an_account_saves_it_and_its_token() {
+    let mut h = Harness::new();
+    h.start_add("supabase", "Work");
+    h.until("the sign-in to be waiting", |m| m.is_waiting())
+        .await;
+    assert_eq!(
+        h.opened(1).await,
+        ["https://sign-in.example.invalid/supabase/authorize?demo=1"],
+        "the app opened the link itself"
+    );
+    h.until("the dialog to close", |m| m.dialog.is_none()).await;
+    h.settle().await;
+
+    let account = flush(&h, "supabase", "Work").expect("saved to accounts.json");
+    assert_eq!(account.mode, Mode::ReadOnly, "new accounts are read-only");
+    assert!(
+        h.secrets
+            .get(&secret_key("supabase", &account.id))
+            .unwrap()
+            .is_some(),
+        "the token is in the keychain under account:<service>:<id>"
+    );
+    assert_eq!(h.model.accounts.len(), 1, "the list on screen was reloaded");
+    assert_eq!(h.model.selected_service.as_deref(), Some("supabase"));
+    let on_disk = std::fs::read_to_string(h.paths.accounts()).unwrap();
+    assert!(
+        !on_disk.contains("fake-access-token"),
+        "no token in a Nexus file"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn github_shows_a_code_and_opens_the_verification_page() {
+    let mut h = Harness::new();
+    h.start_add("github", "Samir");
+    h.until("the code", |m| m.is_waiting()).await;
+    assert!(matches!(
+        phase(&h),
+        AddPhase::Waiting { flow: Flow::Device { ref user_code, .. }, .. }
+            if user_code.expose() == "WDJB-MJHT"
+    ));
+    assert_eq!(h.opened(1).await, ["https://github.com/login/device"]);
+    h.until("done", |m| m.dialog.is_none()).await;
+    h.settle().await;
+    assert!(flush(&h, "github", "Samir").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_waiting_sign_in_saves_nothing_and_frees_the_name() {
+    let mut h = Harness::new();
+    h.signin.set_outcome(Outcome::Hang);
+    h.start_add("supabase", "Work");
+    h.until("waiting", |m| m.is_waiting()).await;
+    h.send(Msg::CancelSignIn);
+    h.settle().await;
+    assert!(h.model.dialog.is_none());
+    assert!(h.store().accounts().is_empty(), "nothing saved");
+    assert!(
+        h.secrets
+            .get(&secret_key("supabase", "anything"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(h.model.notice.as_ref().unwrap().text.contains("cancelled"));
+
+    // The name was never taken: signing in with it works.
+    h.add_account("supabase", "Work").await;
+    assert!(flush(&h, "supabase", "Work").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_taken_name_is_found_before_the_provider_is_contacted() {
+    let mut h = Harness::new();
+    h.add_account("supabase", "Work").await;
+    let contacted = h.signin.begun().len();
+    // The model's own list is stale on purpose, so the backend's check is what answers.
+    h.model.accounts.clear();
+    h.start_add("supabase", "work");
+    h.until("the form to come back", |m| {
+        matches!(m.add_dialog().map(|a| &a.phase), Some(AddPhase::Form))
+            && m.add_dialog().is_some_and(|a| a.error.is_some())
+    })
+    .await;
+    let error = h.model.add_dialog().unwrap().error.clone().unwrap();
+    assert!(error.to_lowercase().contains("work"), "{error}");
+    assert_eq!(
+        h.signin.begun().len(),
+        contacted,
+        "the provider was not contacted"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sign_in_failures_reach_the_form_with_their_text() {
+    let mut h = Harness::new();
+    h.signin.fail_next_begin(AuthError::Refused(
+        "Linear's sign-in is on another host.".to_string(),
+    ));
+    h.start_add("linear_missing", "x"); // unknown id: nothing opens
+    assert!(h.model.dialog.is_none());
+
+    h.start_add("vercel", "Work");
+    h.until("the form", |m| {
+        m.add_dialog().is_some_and(|a| a.error.is_some())
+    })
+    .await;
+    assert_eq!(
+        h.model.add_dialog().unwrap().error.as_deref(),
+        Some("Linear's sign-in is on another host.")
+    );
+
+    h.signin.set_outcome(Outcome::Fail {
+        after: Duration::from_millis(10),
+        error: AuthError::Declined,
+    });
+    h.send(Msg::AddSubmit);
+    h.until("declined", |m| {
+        matches!(m.add_dialog().map(|a| &a.phase), Some(AddPhase::Form))
+            && m.add_dialog()
+                .is_some_and(|a| a.error == Some(AuthError::Declined.to_string()))
+    })
+    .await;
+    assert!(h.store().accounts().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_backend_gives_up_at_its_deadline() {
+    let h = Harness::new();
+    h.signin.set_outcome(Outcome::Hang);
+    let backend = h.backend.clone();
+    backend
+        .clone()
+        .begin_sign_in(7, "vercel".to_string(), "Work".to_string(), false)
+        .await
+        .unwrap();
+    let failure = backend
+        .wait_sign_in(7, "Work".to_string(), false, Duration::from_millis(120))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.kind, FailureKind::TimedOut);
+    assert_eq!(failure.message, AuthError::TimedOut.to_string());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn github_cannot_be_added_in_a_build_without_a_client_id() {
+    let mut h = Harness::without_github();
+    let github = h.model.service("github").unwrap();
+    assert!(github.unavailable.as_deref().unwrap().contains("GitHub"));
+    h.send(Msg::OpenAdd {
+        service_id: "github".to_string(),
+        existing: None,
+    });
+    assert!(h.model.dialog.is_none());
+    assert_eq!(h.model.notice.as_ref().unwrap().kind, NoticeKind::Error);
+    assert!(h.signin.begun().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_an_account_deletes_the_account_and_its_keychain_entry() {
+    let mut h = Harness::new();
+    h.add_account("supabase", "Work").await;
+    h.add_account("supabase", "Personal").await;
+    let work = flush(&h, "supabase", "Work").unwrap();
+    let key = secret_key("supabase", &work.id);
+    assert!(h.secrets.get(&key).unwrap().is_some());
+
+    h.send(Msg::AskRemove {
+        service: "supabase".to_string(),
+        label: "Work".to_string(),
+    });
+    assert!(
+        flush(&h, "supabase", "Work").is_some(),
+        "asking removes nothing"
+    );
+    h.send(Msg::ConfirmRemove);
+    h.until("removed", |m| m.accounts.len() == 1).await;
+    h.settle().await;
+
+    assert!(flush(&h, "supabase", "Work").is_none());
+    assert!(flush(&h, "supabase", "Personal").is_some());
+    assert!(
+        h.secrets.get(&key).unwrap().is_none(),
+        "the keychain entry is gone"
+    );
+}
+
+/// A keychain that refuses to delete.
+struct StuckKeychain(MemorySecretStore);
+
+impl SecretStore for StuckKeychain {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        self.0.get(key)
+    }
+    fn set(&self, key: &str, value: &Secret) -> Result<(), SecretError> {
+        self.0.set(key, value)
+    }
+    fn delete(&self, _key: &str) -> Result<(), SecretError> {
+        Err(SecretError::new("The system keychain is unavailable."))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn if_the_keychain_refuses_the_account_stays_and_the_user_is_told() {
+    let inner = MemorySecretStore::new();
+    let mut h = Harness::with_secrets(Arc::new(StuckKeychain(inner)));
+    h.add_account("vercel", "Work").await;
+    h.send(Msg::AskRemove {
+        service: "vercel".to_string(),
+        label: "Work".to_string(),
+    });
+    h.send(Msg::ConfirmRemove);
+    h.until("an error notice", |m| {
+        m.notice
+            .as_ref()
+            .is_some_and(|n| n.kind == NoticeKind::Error)
+    })
+    .await;
+    h.settle().await;
+    assert!(
+        flush(&h, "vercel", "Work").is_some(),
+        "the account is still listed"
+    );
+    assert_eq!(h.model.accounts.len(), 1);
+    assert!(
+        h.model
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("keychain is unavailable")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mode_toggle_is_saved_where_the_server_reads_it() {
+    let mut h = Harness::new();
+    h.add_account("vercel", "Work").await;
+    let toggle = || Msg::ToggleMode {
+        service: "vercel".to_string(),
+        label: "Work".to_string(),
+    };
+    h.send(toggle());
+    h.until("safe writes", |m| m.accounts[0].mode == Mode::SafeWrites)
+        .await;
+
+    // What `nexus serve` sees: it re-opens the store on every call.
+    let account = flush(&h, "vercel", "Work").unwrap();
+    assert_eq!(account.mode, Mode::SafeWrites);
+    let modes = std::fs::read_to_string(h.paths.modes()).unwrap();
+    assert!(modes.contains(&account.id) && modes.contains("safe-writes"));
+
+    h.send(toggle());
+    h.until("read-only", |m| m.accounts[0].mode == Mode::ReadOnly)
+        .await;
+    assert_eq!(flush(&h, "vercel", "Work").unwrap().mode, Mode::ReadOnly);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activity_reads_the_real_audit_file() {
+    let mut h = Harness::new();
+    let log = AuditLog::new(h.paths.audit(), DEFAULT_MAX_BYTES);
+    for (agent, op, decision, reason) in [
+        ("claude-code", "list_projects", Verdict::Allow, "a read"),
+        (
+            "codex",
+            "create_issue",
+            Verdict::Block,
+            "not on the read list",
+        ),
+        (
+            "claude-code",
+            "delete_project",
+            Verdict::Block,
+            "destructive",
+        ),
+    ] {
+        log.append(&AuditRecord {
+            agent: agent.to_string(),
+            service: "supabase".to_string(),
+            account: Some("Work".to_string()),
+            operation: op.to_string(),
+            decision,
+            reason: reason.to_string(),
+        })
+        .unwrap();
+    }
+    h.send(Msg::Navigate(Screen::Activity));
+    h.until("the log", |m| m.audit.len() == 3).await;
+    h.send(Msg::SetAuditFilter(AuditFilter::Blocked));
+    assert_eq!(visible_activity(&h.model).len(), 2);
+    h.send(Msg::AuditSearch("codex".to_string()));
+    let rows = visible_activity(&h.model);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entry.reason, "not on the read list");
+    // Agents: the same lines say which agents have called.
+    assert_eq!(call_summary(&h.model.audit, AgentId::ClaudeCode).calls, 2);
+    assert_eq!(call_summary(&h.model.audit, AgentId::Codex).calls, 1);
+    assert_eq!(call_summary(&h.model.audit, AgentId::Cursor).calls, 0);
+    assert!(
+        call_summary(&h.model.audit, AgentId::ClaudeCode)
+            .last_ts
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_removes_what_it_says_and_keeps_the_server_settings() {
+    let mut h = Harness::new();
+    h.add_account("supabase", "Work").await;
+    h.add_account("vercel", "Side").await;
+    h.send(Msg::SetTheme(ThemePref::Dark));
+    h.settle().await;
+    AuditLog::new(h.paths.audit(), 64)
+        .append(&AuditRecord {
+            agent: "a".to_string(),
+            service: "s".to_string(),
+            account: None,
+            operation: "o".to_string(),
+            decision: Verdict::Allow,
+            reason: "r".to_string(),
+        })
+        .unwrap();
+    std::fs::write(h.paths.custom_services(), "{}").unwrap();
+    let server_file = nexus_mcp::local::LocalAccess::load_or_create(&h.paths).unwrap();
+    let work_id = flush(&h, "supabase", "Work").unwrap().id;
+
+    h.send(Msg::AskReset);
+    h.send(Msg::ConfirmReset);
+    h.until("reset", |m| {
+        m.accounts.is_empty() && m.screen == Screen::FirstRun
+    })
+    .await;
+    h.settle().await;
+
+    for file in [
+        h.paths.accounts(),
+        h.paths.modes(),
+        h.paths.audit(),
+        h.paths.custom_services(),
+        prefs::prefs_path(&h.paths),
+    ] {
+        assert!(!file.exists(), "{} should be gone", file.display());
+    }
+    assert!(
+        h.secrets
+            .get(&secret_key("supabase", &work_id))
+            .unwrap()
+            .is_none(),
+        "keychain entries are deleted"
+    );
+    let after = nexus_mcp::local::LocalAccess::load(&h.paths)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.port(),
+        server_file.port(),
+        "agents keep their address"
+    );
+    assert_eq!(after.token().expose(), server_file.token().expose());
+    assert!(
+        h.model
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("2 accounts removed")
+    );
+    assert_eq!(h.backend.load_prefs(), Prefs::default());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_stops_before_deleting_files_if_the_keychain_refuses() {
+    let mut h = Harness::with_secrets(Arc::new(StuckKeychain(MemorySecretStore::new())));
+    h.add_account("vercel", "Work").await;
+    h.send(Msg::AskReset);
+    h.send(Msg::ConfirmReset);
+    h.until("an error", |m| {
+        m.notice
+            .as_ref()
+            .is_some_and(|n| n.kind == NoticeKind::Error)
+    })
+    .await;
+    h.settle().await;
+    assert!(h.paths.accounts().exists(), "nothing was deleted");
+    assert_eq!(h.model.accounts.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_theme_is_saved_and_a_damaged_settings_file_means_defaults() {
+    let mut h = Harness::new();
+    h.send(Msg::SetTheme(ThemePref::Light));
+    h.settle().await;
+    assert_eq!(h.backend.load_prefs().theme, ThemePref::Light);
+    h.send(Msg::SetTheme(ThemePref::Dark));
+    h.settle().await;
+    assert_eq!(h.backend.load_prefs().theme, ThemePref::Dark);
+
+    std::fs::write(prefs::prefs_path(&h.paths), "{ not json").unwrap();
+    assert_eq!(h.backend.load_prefs(), Prefs::default());
+    std::fs::write(prefs::prefs_path(&h.paths), r#"{"theme":"purple"}"#).unwrap();
+    assert_eq!(h.backend.load_prefs(), Prefs::default());
+    std::fs::write(prefs::prefs_path(&h.paths), r#"{"theme":"dark"}"#).unwrap();
+    assert_eq!(
+        h.backend.load_prefs().theme,
+        ThemePref::Dark,
+        "unknown keys use defaults"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_status_follows_local_server_json_and_healthz() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let h = Harness::new();
+    let timeout = Duration::from_millis(500);
+    assert_eq!(server::probe(&h.paths, timeout), ServerStatus::NotSetUp);
+    assert!(
+        !h.paths.dir().join("local-server.json").exists(),
+        "probing never creates it"
+    );
+
+    std::fs::create_dir_all(h.paths.dir()).unwrap();
+    std::fs::write(h.paths.dir().join("local-server.json"), "garbage").unwrap();
+    assert!(matches!(
+        server::probe(&h.paths, timeout),
+        ServerStatus::Unreadable(_)
+    ));
+    std::fs::remove_file(h.paths.dir().join("local-server.json")).unwrap();
+
+    // A port nothing listens on: stopped.
+    let free = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let write_file = |port: u16| {
+        std::fs::write(
+            h.paths.dir().join("local-server.json"),
+            format!(
+                r#"{{"version":1,"port":{port},"token":"{}"}}"#,
+                "ab".repeat(32)
+            ),
+        )
+        .unwrap();
+    };
+    write_file(free);
+    let status = server::probe(&h.paths, timeout);
+    assert!(matches!(status, ServerStatus::Stopped { port, .. } if port == free));
+    assert!(!status.is_running());
+
+    // A listener that answers like the Nexus server: running.
+    let serve = |body: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                assert!(request.starts_with("GET /healthz HTTP/1.1"), "{request}");
+                assert!(request.contains("Host: 127.0.0.1:"));
+                assert!(
+                    !request.to_lowercase().contains("authorization"),
+                    "no token is sent"
+                );
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        port
+    };
+    let port = serve(r#"{"ok":true,"service":"nexus-http","transport":"streamable-http"}"#);
+    write_file(port);
+    let status = server::probe(&h.paths, timeout);
+    assert!(status.is_running(), "{status:?}");
+    assert_eq!(
+        status.url().unwrap(),
+        format!("http://127.0.0.1:{port}/mcp")
+    );
+    assert_eq!(status.token().unwrap().expose().len(), 64);
+
+    // Something else on the port is not Nexus.
+    let port = serve(r#"{"ok":true,"service":"something-else"}"#);
+    write_file(port);
+    assert!(!server::probe(&h.paths, timeout).is_running());
+}
+
+#[test]
+fn agents_are_found_by_program_or_by_their_folder() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), "").unwrap();
+    let apps = dir.path().join("apps");
+    std::fs::create_dir_all(apps.join("Cursor.app")).unwrap();
+
+    let found = detect(&AgentEnv {
+        home: Some(home.clone()),
+        path_dirs: vec![bin],
+        app_dirs: vec![apps],
+    });
+    let get = |id| found.iter().find(|a| a.id == id).unwrap();
+    assert!(get(AgentId::ClaudeCode).installed);
+    assert!(get(AgentId::ClaudeCode).found.contains("PATH"));
+    assert!(get(AgentId::Codex).installed);
+    assert!(get(AgentId::Codex).found.contains(".codex"));
+    assert!(get(AgentId::OpenCode).installed);
+    assert!(get(AgentId::Cursor).installed);
+    assert!(!get(AgentId::GeminiCli).installed);
+    assert_eq!(get(AgentId::GeminiCli).found, "not found on this computer");
+
+    let nothing = detect(&AgentEnv::default());
+    assert!(nothing.iter().all(|a| !a.installed));
+}
+
+#[test]
+fn audit_names_are_matched_loosely_to_agents() {
+    assert!(AgentId::ClaudeCode.matches_audit_name("claude-code"));
+    assert!(AgentId::Codex.matches_audit_name("Codex-MCP-Client"));
+    assert!(AgentId::GeminiCli.matches_audit_name("gemini-cli-mcp-client"));
+    assert!(!AgentId::Cursor.matches_audit_name("claude-code"));
+    assert!(!AgentId::OpenCode.matches_audit_name("unknown agent"));
+}
+
+#[test]
+fn only_https_links_are_ever_opened() {
+    let opener = SystemOpener;
+    for bad in [
+        "http://example.com",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ftp://x",
+        "https://exa mple.com",
+        "https://example.com/\nsecond",
+        "",
+    ] {
+        assert!(opener.open(bad).is_err(), "{bad:?} must be refused");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_services_come_from_the_real_catalog() {
+    let h = Harness::new();
+    let services = h.backend.services();
+    assert_eq!(
+        services.len(),
+        26,
+        "24 remote services plus Supabase and GitHub"
+    );
+    let github = services.iter().find(|s| s.id == "github").unwrap();
+    assert_eq!(github.how, SignInHow::DeviceCode);
+    assert_eq!(github.host.as_deref(), Some("api.githubcopilot.com"));
+    assert!(github.unavailable.is_none());
+    let supabase = services.iter().find(|s| s.id == "supabase").unwrap();
+    assert_eq!(supabase.how, SignInHow::Browser);
+    assert!(services.iter().all(|s| s.how != SignInHow::None));
+    // Accounts the server would also see:
+    let _ = AccountStore::open(&h.paths).unwrap();
+}

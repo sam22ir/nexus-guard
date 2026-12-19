@@ -194,25 +194,38 @@ impl LocalAccess {
         format!("http://127.0.0.1:{}/mcp", self.port)
     }
 
+    /// Read the settings if they exist; never creates or changes anything. `Ok(None)` means
+    /// the server has not run yet. The control panel uses this to show whether the server is
+    /// set up, because `load_or_create` would write a new file.
+    pub fn load(paths: &ConfigPaths) -> Result<Option<LocalAccess>, AccessError> {
+        match std::fs::read_to_string(Self::path(paths)) {
+            Ok(text) => Self::parse(&text).map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn parse(text: &str) -> Result<LocalAccess, AccessError> {
+        let file: AccessFile = serde_json::from_str(text)
+            .map_err(|e| AccessError::Damaged(format!("not valid JSON: {e}")))?;
+        if file.port < 1024 {
+            return Err(AccessError::Damaged("the port is not usable".into()));
+        }
+        if file.token.len() < 32 || !file.token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(AccessError::Damaged("the token is not usable".into()));
+        }
+        Ok(LocalAccess {
+            port: file.port,
+            token: AccessToken(file.token),
+        })
+    }
+
     /// Read the settings, or make them on the first run: a random free port and a random
     /// token, written `0600`. A settings file that is damaged is never overwritten.
     pub fn load_or_create(paths: &ConfigPaths) -> Result<LocalAccess, AccessError> {
         let path = Self::path(paths);
         match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let file: AccessFile = serde_json::from_str(&text)
-                    .map_err(|e| AccessError::Damaged(format!("not valid JSON: {e}")))?;
-                if file.port < 1024 {
-                    return Err(AccessError::Damaged("the port is not usable".into()));
-                }
-                if file.token.len() < 32 || !file.token.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err(AccessError::Damaged("the token is not usable".into()));
-                }
-                Ok(LocalAccess {
-                    port: file.port,
-                    token: AccessToken(file.token),
-                })
-            }
+            Ok(text) => Self::parse(&text),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 create_private_dir_all(&paths.dir())?;
                 let port = free_port()?;
