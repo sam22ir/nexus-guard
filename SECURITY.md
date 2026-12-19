@@ -1,0 +1,62 @@
+# Security
+
+## Reporting a vulnerability
+
+Use GitHub's private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**. Do not open a public issue or pull request for a security problem. Give the version or commit, what you did, what you expected and what happened. Please do not include real tokens or keys; describe where they would appear instead.
+
+Nexus is alpha software with no released version yet. Only the current `master` is supported. There is no bounty.
+
+## What Nexus protects, and against whom
+
+The adversary is a **coding agent running as the same user, with shell access**. An agent can be wrong, prompt-injected or malicious. Nexus is built so that an agent which goes through Nexus can use a service only as far as you allowed, and never obtains the key.
+
+Nexus promises three things:
+
+1. **An agent cannot extract a provider credential by calling Nexus.** Tokens are read inside the server process only. There is no tool, command or helper that prints one.
+2. **An agent can only do what the account's mode allows.** Every refusal happens before any tool call to the provider.
+3. **No secret appears in tool output, errors or the audit log.**
+
+It does **not** promise: protection from a process that skips Nexus (a provider's own CLI, a browser, an MCP server the agent starts itself), protection from a same-user process that reads the keychain or edits Nexus's files (see "Accepted risks"), or any sandboxing of the file system.
+
+## How the pieces work
+
+**The local server (`nexus serve`).**
+
+- It listens on `127.0.0.1` only. The port is random (20000 to 31999), chosen at first run and kept. No environment variable changes the address.
+- Every route checks, in order: the `Host` header must be present, appear once and name `127.0.0.1`, `localhost` or `[::1]`; any `Origin` header is refused, even an empty one or `null`; then a random 256-bit bearer token, compared in constant time, must be in `Authorization: Bearer`. A token in the URL is not accepted. This stops web pages (including DNS rebinding) and unrelated local processes. It does not stop an agent that can read its own config, which is acceptable because that agent is allowed to use Nexus.
+- `GET /healthz` is the one route that needs no token. It returns a fixed body and nothing about the user.
+- The port and token are in `local-server.json` in the config folder, mode `0600` in a `0700` folder (Linux and macOS). Request bodies are capped at 1 MiB. The server says "401, Bearer" and never points agents at an OAuth server.
+
+**Agents never hold keys.** Provider tokens are stored in the operating system's keychain under `account:<service>:<account_id>` and read inside the server for one call. A tool result has any string equal to the token replaced with `[redacted]`. Types that hold a secret print nothing useful in `Debug` or `Display`; a compile-time test checks it. Error text is fixed wording that never repeats a provider's own words.
+
+**Allow or block, before the provider.** The decision comes from `nexus-core` (`policy`, `gateway`): an unknown or ambiguous account, or `connection_id` or `workspace_path` in the arguments, blocks first. A read allows. A non-destructive write runs only when the account is in `safe-writes` mode, which is set in the control panel and read again on every call, and a damaged mode file means `read-only`. A destructive or unannotated tool never runs, in any mode. Supabase and GitHub use fixed read lists (14 and 19 tools). A service with no address is never contacted. There are no approvals: every refusal is a `block` with a reason.
+
+**Upstream traffic.** https only, no redirects, a fresh MCP session per call. An agent cannot choose the address; it comes from the catalog.
+
+**The audit log.** `audit.jsonl` (`0600`, size-capped, rotated) has one line per decision with `ts`, `agent`, `service`, `account`, `operation`, `decision`, `reason`. It never has an argument or a token. The allow line is written before the provider is called; if it cannot be written, the call does not run.
+
+**Sign-in.** OAuth endpoints must be https, on public hosts, on the issuer's host and default port; the advertised `resource` must equal the service's address; redirects are off; bodies are capped; every request has a timeout. The loopback page for the browser flow accepts one valid callback and ignores strays, and never echoes the code or state. Only read scopes are requested. A stored token record's endpoint is checked again before a refresh, so a tampered record cannot redirect a refresh token.
+
+**Agent settings.** Nexus edits an agent's settings file only when you press Connect or Replace, writes a `0600` backup first, touches only the `nexus` entry, writes the file `0600`, and never prints the token. It never edits a project's own `.mcp.json`.
+
+**Updates.** The app only checks for a newer version: a release manifest with a detached Ed25519 signature, a version strictly newer than the running one, and a link to the release page. Nothing is downloaded or run. No update key or address is set yet, so the check is off.
+
+## Accepted risks
+
+These are known and chosen, not bugs. Each is also a place a future change could improve.
+
+- **Nexus trusts an upstream service's tool annotations.** For the 24 remote services, whether a tool is a read, a safe write or destructive comes from the service's own `readOnlyHint` and `destructiveHint`. A hostile or mislabelled service can mark a delete as read-only, and Nexus will run it for an agent that is allowed to read. Nexus asks only for read scopes at sign-in, which limits what such a tool can do where the provider honours scopes, but the annotation rule is the boundary Nexus itself enforces. Native Supabase and GitHub use fixed allowlists instead.
+- **The OS keychain does not protect against a hostile process of the same user on Linux and Windows.** The Secret Service on Linux and the Credential Manager on Windows have no per-application access control, so any process of the same user can read Nexus's entries directly, without going through Nexus. The keychain protects against other users and stolen disks. An agent with shell access that is determined to read a token can.
+- **On macOS the keychain access list depends on the signature of the `nexus` binary staying stable.** A signed build keeps its access across updates. An unsigned build, or a rebuild, prompts again, and choosing "Always Allow" lets any program of that user read the entry.
+- **Nexus's own files can be edited by a same-user process.** The account, mode and audit files and `local-server.json` are in the user's config folder. An agent that edits `modes.json` can switch an account to `safe-writes` without going through Nexus, and one that reads `local-server.json` has the server token. The rules bind agents that call Nexus, not one that edits files. Only Unix file modes (`0600`, `0700`) are set; on Windows the files inherit the folder's permissions.
+- **The token sits in plain text in each connected agent's settings file.** That is how those agents authenticate to an HTTP MCP server. It protects against browsers and unrelated processes, not against anything that can read that agent's config.
+- **A port squatter could receive the token.** If `nexus serve` is not running, another process of the same user could bind the saved port and receive the `Authorization` header. A process of the same user could read the token from the config anyway.
+- **Refreshing a rotating token from two processes at once.** The refresh lock is per process; `nexus serve` and the panel could refresh the same account together, and one would then ask you to sign in again. This costs convenience, not secrecy.
+- **Secrets are not zeroed in memory,** and a crash dump could contain one.
+- **Unsigned builds.** Until signing identities exist, bundles are unsigned and macOS and Windows will warn.
+- **The old Node app's tracked `.mcp.json` is still in other checkouts.** The previous app wrote a `nexus` entry with its address, port 3939 and a workspace path into a repository's `.mcp.json`, and this repository tracked its own. Removing that file from `master` does not clean copies in existing git worktrees or in other clones; delete them by hand. Claude Code lets a project's entry shadow the user-level one, so the Agents screen names any such folder it finds under `projects` in `~/.claude.json`.
+- **Not hardened yet:** keyboard access and screen readers in the control panel (iced 0.14 gives focus to text inputs only); the unverified behaviour of real providers listed in `docs/v1-rust-plan.md` under "Not verified".
+
+## Supply chain
+
+The workspace builds from `nexus-rs/Cargo.lock`. `rmcp` is pinned to an exact version because it sits on the security boundary. CI actions are pinned to full commit SHAs. Dependabot opens weekly update pull requests. `unsafe` code is forbidden in the workspace. The release workflow and signing are not set up yet (`docs/release-workflow-draft.md`).
