@@ -8,7 +8,7 @@ Status words:
 - **Dropped**: left out of v1 on purpose. The reason is given and is in `docs/v1-rust-plan.md` (the plan).
 - **MISSING**: in v1 scope, or a plan promise, and not built. Each has a size estimate and an owner. None is a security gap.
 
-Result: **no unexplained MISSING row.** Six MISSING rows remain and each is explained at the end of this file (M-1 to M-6). Paths are inside `nexus-rs/crates/` unless they start with `docs/`.
+Result: **no unexplained MISSING row.** Three MISSING rows remain (M-3, M-5 and M-6) and each is explained at the end of this file. M-1, M-2 and M-4 were built in M7 and are Replaced below. Paths are inside `nexus-rs/crates/` unless they start with `docs/`.
 
 The old tests are the spec the plan used: 162 Node tests (62 ported as they were, 49 re-keyed from workspace to account, 51 dropped with the project model) and 92 Rust tests. The Node test titles are mapped one by one in the Node test table below.
 
@@ -48,7 +48,7 @@ The old tests are the spec the plan used: 162 Node tests (62 ported as they were
 | Guard: overrides (`auto-approve`, `review-each-time`, `always-block`), cost axis, escape hatch, central table | Dropped: post-MVP and out of v1 | none |
 | Unknown tools and unknown services fail closed | Replaced | `gateway.rs` `unknown_service_blocks_and_lists_the_choices`, `writes_and_unlabelled_tools_never_reach_the_provider` |
 | Not signed in, or a different service, never contacts anything | Replaced | `gateway.rs` `an_account_that_is_not_signed_in_never_contacts_the_provider` |
-| Services added by the user are signed in to and held to the read-only rule; only public https addresses; cannot redefine a built-in | Replaced in the library only; no way to add one in the app. See M-1 | `nexus-core/tests/catalog.rs` `a_custom_service_with_a_safe_address_is_remote`, `a_custom_service_can_never_redefine_a_built_in_or_native_one` |
+| Services added by the user are signed in to and held to the read-only rule; only public https addresses; cannot redefine a built-in | Replaced (M-1, built in M7): the panel adds and removes them, and `nexus serve` reads the same file | `nexus-core/tests/catalog.rs` `a_custom_service_with_a_safe_address_is_remote`, `a_custom_service_can_never_redefine_a_built_in_or_native_one`; `nexus-core/tests/custom_services.rs` `an_added_service_can_never_take_a_built_in_name_or_id`, `a_hand_edited_file_cannot_shadow_a_built_in_either` |
 
 ## 3. Local access
 
@@ -78,7 +78,7 @@ The old tests are the spec the plan used: 162 Node tests (62 ported as they were
 | `nexus-oauth` helper binary | Dropped: folded into the library | none |
 | Atomic write plus `0600` for settings files | Replaced by one helper | `nexus-core/src/fsutil.rs`; `nexus-core/tests/fsutil.rs` |
 | Config folder per OS, `NEXUS_CONFIG_DIR` override | Replaced (`<old folder>/v1`) | `nexus-core/src/config_dir.rs`; `nexus-core/tests/config_dir.rs` |
-| Revoke the token at the provider when an account is removed | Not in the old app either; the plan promised it for v1. MISSING, see M-2 | none |
+| Revoke the token at the provider when an account is removed | Replaced (M-2, built in M7), not run against a real provider. Removal deletes the keychain entry first and never waits on the provider; then it asks the provider to revoke where the service advertises an RFC 7009 address. GitHub shows manual steps and a link; Supabase advertises none | `nexus-auth/tests/revoke.rs` `sign_in_keeps_the_address_and_the_refresh_token_is_what_is_revoked`, `a_2xx_is_revoked_a_400_or_401_is_refused_and_a_5xx_is_no_answer`, `a_provider_that_never_answers_is_no_answer_after_the_short_limit`, `a_redirect_is_refused_and_the_target_gets_nothing`, `a_hostile_address_in_a_saved_record_is_refused_and_nothing_is_sent`; `nexus-app/src/tests/revoke.rs` `a_provider_that_never_answers_does_not_hold_up_the_removal`, `github_gets_manual_steps_and_a_link_and_is_never_asked`, `no_message_or_effect_carries_the_sign_in` |
 
 ## 5. Audit
 
@@ -115,8 +115,8 @@ The old tests are the spec the plan used: 162 Node tests (62 ported as they were
 | Home overview, project page, live sessions list | Dropped with projects. Activity and the per-agent "has called" line cover what a person needs | none |
 | Scan the project's `.env` files for service keys an agent could use directly | Dropped: it scanned one project folder. A global version is possible later; nothing in v1 scans a folder | none |
 | Bind a GitHub repository or a Supabase project to a project | Dropped: inside an account the agent picks the repository or project (`list_projects`, `search_repositories`) | `policy.rs` `an_agent_can_find_a_supabase_project_id_in_any_mode` |
-| Add a service by name and address, remove it | MISSING in the app. See M-1 | library only |
-| Window and tray icons, bundle icons | MISSING in v1. The old icon files were kept in `nexus-rs/packaging/icons/`. See M-4 | none |
+| Add a service by name and address, remove it | Replaced (M-1, built in M7): the "Add a service" form and "Remove this service" in the panel | `nexus-app/src/tests/services.rs` `the_form_checks_then_saves_and_selects_the_new_service`, `removing_a_service_with_accounts_asks_first_then_removes_everything`, `if_the_keychain_refuses_the_service_stays_listed`; `nexus-app/src/tests/widgets.rs` `the_add_service_boxes_take_text_and_enter_submits`, `the_remove_service_question_names_the_service_and_its_accounts` |
+| Window and tray icons, bundle icons | Replaced (M-4, built in M7), minus the tray (dropped, no tray in v1). The window icon and application id, the Linux `.desktop` `Icon=`, the macOS `icon.icns` and the Windows resource. Not seen on macOS or Windows | `nexus-app/src/ui/app.rs` tests `the_window_has_an_icon_of_the_size_it_says`, `the_launcher_entry_matches_the_application_id` |
 | Tray quick-approve spike (`tray_spike.rs`, never wired) | Dropped: no tray and no approvals in v1 | none |
 
 ## 7. Build, release and tests
@@ -135,13 +135,10 @@ The plan counted 162 Node tests (62 ported as they were, 49 re-keyed from worksp
 
 ## MISSING rows, explained
 
-Nothing here weakens a security rule. None was built in M6 because each is larger than a small fix or needs the user.
+Nothing here weakens a security rule. M-1 (user-added services), M-2 (revoke at the provider) and M-4 (the app icon) were built in M7: see "M7 decisions" in `docs/v1-rust-plan.md`. The rest are larger than a small fix or need the user.
 
 | # | Missing | Why it is not built now | Size | Who |
 |---|---|---|---|---|
-| M-1 | Add and remove a user-added service (name and address) in the app, and have `nexus serve` and the sign-in code read it. `Catalog::add_custom` exists and is tested; `added-services.json` has a path and no reader or writer | Needs a loader and saver in `nexus-core` (with the same safe-address filter and the "cannot redefine a built-in" rule), loading in `serve` and the panel, an Add service dialog with Remove, and about 15 tests. It also needs a real sign-in against one self-added service to be worth shipping | About 1 day | The lead, as a follow-up milestone (v1 needs it only if "user-added services" stays in the v1 promise; the 2026-10-08 decision says it does) |
-| M-2 | Revoke the token at the provider when an account is removed | Each provider has its own revocation endpoint (or none); Supabase and GitHub differ from the generic RFC 7009 case; needs real accounts to test. Removal still deletes the keychain entry first | About half a day for the generic RFC 7009 path plus GitHub, more per odd service | The lead, after the real sign-in run (`docs/m3-manual-test.md`) |
 | M-3 | Download and install an update, and "Install and restart" | Needs a hash in a verified manifest, a place to put the file and a signed installer; none exists. Nothing is downloaded without verification | Days, and depends on the signing setup | The user (keys, hosting), then a milestone |
-| M-4 | An application icon in the window, the Linux `.desktop` file and the macOS and Windows bundles | iced needs the icon passed at start; the bundles need `.icns` and `.ico` wiring. The old icons are saved in `nexus-rs/packaging/icons/` | About 2 hours | The lead |
 | M-5 | Installers (`.dmg`, `.msi`, `.AppImage`, `.deb`), signing and notarization, a release workflow | Needs signing identities, secrets and a hosting place from the user. `docs/release-workflow-draft.md` says what the workflow needs | Days | The user, then the lead |
 | M-6 | A diff view before a first connect writes an agent file | The old rule asked for a confirm step with a diff. v1 asks only before replacing a different entry; a backup is always made. Whether to add a diff is a product choice | About 3 hours | The user decides |

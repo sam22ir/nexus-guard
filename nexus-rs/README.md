@@ -2,7 +2,7 @@
 
 The Rust rebuild of Nexus (v1): a local bucket of services, each with several signed-in accounts. See `docs/v1-rust-plan.md` for the plan and `../README.md` for how to build and run it. This folder is its own Cargo workspace; the earlier Node and Tauri app that it replaced was removed in M6 and lives only in Git history.
 
-Status: **M1 to M6 are built** (`nexus-core`, `nexus-mcp`, `nexus-auth`, the iced control panel, agent connect, the login service, unsigned packaging scripts, update checking, and the open-source preparation in M6). Everything is tested against fakes and temporary folders; nothing has yet been run against a real provider account, a real agent or a real service manager (`docs/m3-manual-test.md`, `docs/m5-manual-test.md`).
+Status: **M1 to M7 are built** (`nexus-core`, `nexus-mcp`, `nexus-auth`, the iced control panel, agent connect, the login service, unsigned packaging scripts, update checking, the open-source preparation in M6, and in M7 user-added services, revoking at the provider when an account is removed, and the app icon). Everything is tested against fakes and temporary folders; nothing has yet been run against a real provider account, a real agent or a real service manager (`docs/m3-manual-test.md`, `docs/m5-manual-test.md`).
 
 ```sh
 cd nexus-rs
@@ -26,7 +26,8 @@ The config folder is `~/.config/nexus-guard/v1` on Linux (`~/Library/Application
 |---|---|
 | `config_dir` | Config folder per OS (`NEXUS_CONFIG_DIR` overrides) and the file names in it |
 | `fsutil` | The one atomic, `0600` file writer; `0700` folders |
-| `catalog` | The 24 remote services (`data/services.json`), native Supabase and GitHub with their read allowlists, user-added services in memory, `is_safe_service_url` |
+| `catalog` | The 24 remote services (`data/services.json`), native Supabase and GitHub with their read allowlists, user-added services in memory, `is_safe_service_url` (and `is_safe_custom_url`: also no query, at most 512 characters) |
+| `custom_services` | `added-services.json`: load, save, add and remove user-added services (strict: one bad entry makes the whole file damaged and it is never overwritten), and `CatalogSource`, which re-reads the file on every use so `nexus serve` sees a service the panel just added |
 | `accounts` | Account model, JSON store (`accounts.json` + `modes.json`), add / rename / set mode / remove, and resolution to exactly one account or a block listing the valid choices |
 | `policy` | `classify`, tool kinds from MCP annotations, and `decide`: only `allow` or `block`, with a reason an agent can relay |
 | `audit` | `audit.jsonl` writer (`0600`, size cap, one rotated generation) and reader |
@@ -52,7 +53,8 @@ The config folder is `~/.config/nexus-guard/v1` on Linux (`~/Library/Application
 | `discovery`, `exchange`, `client` | MCP OAuth: metadata, dynamic registration, PKCE, authorization link, code exchange; Supabase's fixed endpoints |
 | `callback`, `browser` | The loopback page (one use, ignores strays, never echoes) and the browser sign-in handle with `wait(deadline)` and cancel |
 | `device` | GitHub device code: interval, `slow_down`, expiry, cancel |
-| `tokens`, `refresh` | The stored token record; `TokenRefresher`, the gateway's refresh hook (before expiry, and once on a 401) |
+| `tokens`, `refresh` | The stored token record (it also keeps the service's `revocation_endpoint`, when the metadata named one that passed the address checks); `TokenRefresher`, the gateway's refresh hook (before expiry, and once on a 401) |
+| `revoke` | `AuthClient::revoke`: asks the provider to revoke a removed account's sign-in (RFC 7009), best effort, one short try, never an error; answers `Revoked`, `NotOffered`, `NoAnswer` or `Refused` |
 | `finish` | Saves a finished sign-in as an account plus its keychain entry |
 
 No secret-holding type has `Debug` or `Display`; a compile-time test keeps it that way. Manual real-account checks: `docs/m3-manual-test.md`, with `cargo run -p nexus-auth --example manual_sign_in` (needs `NEXUS_CONFIG_DIR`; it uses its own keychain service).
@@ -100,15 +102,20 @@ NEXUS_CONFIG_DIR=/tmp/nexus-demo ICED_BACKEND=tiny-skia \
 
 Manual checks that need a real agent or service manager: `docs/m5-manual-test.md`.
 
+## Built in M7
+
+- **User-added services.** The panel's Services screen has "Add a service" (a name and an https address) and, for a service you added, "Remove this service" (it asks first when the service has accounts, and removes the accounts and their keychain entries before the service). `nexus serve` reads the same `added-services.json` on every call, so a service added while it runs is known to the next call. Tests: `nexus-core/tests/custom_services.rs`, `nexus-app/src/tests/services.rs`, `nexus-mcp/tests/e2e.rs` `a_service_added_while_the_server_runs_is_known_to_the_next_call`.
+- **Revoke at the provider.** Removing an account deletes its keychain entry first and returns at once; then, best effort, the provider is asked to revoke the sign-in, and the panel says what happened: revoked, not offered, no answer in time, or removed from this computer only. Tests: `nexus-auth/tests/revoke.rs`, `nexus-app/src/tests/revoke.rs`.
+- **The app icon.** The window icon and application id (`nexus-guard`), the Linux launcher entry's `Icon=` and `StartupWMClass=`, the macOS bundle's `icon.icns`, and on Windows a resource in `nexus.exe` (`crates/nexus-app/build.rs`, not run on Windows here).
+
 ## Not built
 
 - Reusing an upstream session between calls: each call does its own handshake.
 - A real sign-in against a real provider: only fakes were used (`docs/m3-manual-test.md` has the steps). The Supabase publishable-key paste flow was dropped on purpose.
-- Revoking a token at the provider when an account is removed.
+- Revoking at GitHub (revoking needs the app's client secret, which a public device-flow client does not have, so removing a GitHub account shows manual steps and a link) and at Supabase (its metadata lists no revocation endpoint). For every other service the revoke code runs only against fakes, never a real provider. "Reset everything" removes accounts here only; it asks no provider to revoke.
 - Sharing a refresh between the app and `nexus serve` at the same instant (the lock is per process).
 - Installers (`.msi`, `.dmg`, `.AppImage`), code signing, and downloading or installing an update: the app only checks for one and links to its page. No signing key or update key exists yet (M5 leftovers, listed in `packaging/README.md`).
 - Any run against a real agent, a real systemd, launchd or Task Scheduler, or on macOS or Windows (M5 wrote it and tested it against fakes and temp folders).
-- Loading or saving user-added services (`added-services.json` has a path but no reader or writer).
 - Per-account resource limits, environments, Guard overrides and the cost axis (out of v1).
 - Zeroizing secrets in memory.
 - Windows file ACLs: `0600` only applies on Unix; elsewhere files inherit the folder's permissions.
@@ -116,6 +123,8 @@ Manual checks that need a real agent or service manager: `docs/m5-manual-test.md
 Known limit (for `SECURITY.md`): the account, mode and audit files are in the user's config folder, so a same-user process with shell access, such as a coding agent, can edit them. The rules bind agents that go through Nexus, not one that edits files.
 
 ## Tests
+
+Some doc comments and test notes below say a file was "ported from `mcp/...`" or `src-tauri/...`. Those old Node and Tauri files were removed in M6 and live in git history, before the M6 merge.
 
 Tests are in `crates/nexus-core/tests/`. Each test ported from `mcp/*.test.mjs` has a `/// Node:` doc comment naming its source and whether it was kept as is (KEEP), re-keyed from workspace to account (ADAPT) or is new (NEW). The gateway tests run against a fake provider and a spying secret store that share one event log, so they can prove what was contacted, and in which order.
 

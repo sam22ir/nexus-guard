@@ -57,7 +57,41 @@ Test names are in `nexus-rs/crates/`; `core` is `nexus-core/tests`, `mcp` is `ne
 | F72 | Folder inspection results race | **Not applicable.** No folder inspection. The v1 equivalent, a late sign-in result, is dropped by request number (`nexus-app` `tests/logic.rs` `a_late_result_from_a_cancelled_attempt_never_touches_the_next_one`) |
 | F79 | Waitlist reveals which emails are registered | **Fixed in the worker (M6), not deployed.** `nexus guard website/worker/index.ts` now answers a duplicate with the same body as a new address; the page's "already on the list" message can no longer appear. Not built or deployed here. Decider for deploying: the user |
 | F85 | Any `v*` tag or manual run reaches the signing secrets | **Still open (`release.yml`).** The replacement needs an environment with required reviewers and tag protection (`release-workflow-draft.md`). The user |
-| F87 | Shipped dependencies have advisories | **Desktop: not applicable.** The npm tree is gone. **Rust: not run.** `cargo audit` is not installed here; every dependency's licence was checked, and Dependabot (cargo) is on. **Website: still open.** The website's npm advisories (vite, launch-editor) are not fixed; Dependabot (npm) is on for `nexus guard website`. The user |
+| F87 | Shipped dependencies have advisories | **Desktop: not applicable** (the npm tree is gone). **Rust: run in M7 (2026-12-19); the five vulnerabilities are fixed and five warnings remain.** See "F87 detail" below. **Website: still open;** read-only `npm audit` found 9 (1 critical), none fixed, because the website is stale and not mine to change. The user |
+
+### F87 detail (M7, 2026-12-19)
+
+**Rust.** `cargo audit` 0.23.0 against `nexus-rs/Cargo.lock` (RustSec database commit `c5d0516f`, 1663 advisories, 502 packages) found 5 vulnerabilities, all in crates that every build uses:
+
+| Crate | Advisory | Fixed by |
+|---|---|---|
+| `serde_json` 1.0.151 | RUSTSEC-2026-0649, RUSTSEC-2026-0659, RUSTSEC-2026-0650 (a `RawValue` skipping validation; an error message that is not UTF-8; a stack overflow parsing a `Value` from untrusted input) | 1.0.157 |
+| `url` 2.5.8 | RUSTSEC-2026-0592 (stack overflow in `Url::origin()` on nested `blob:` URLs) | 2.5.9, with `form_urlencoded` 1.2.3 |
+| `ctutils` 0.4.2 | RUSTSEC-2026-0385 (non-constant-time mask generation), reached through `digest`, `hmac` and `hkdf` from `secret-service` and `sha2` | 0.4.9 |
+
+`cargo update -p serde_json -p url -p ctutils` made the fix (four packages, all semver-compatible, no `Cargo.toml` change). The whole workspace test run passes on the new lock, and a second `cargo audit` finds **no vulnerability**.
+
+Five warnings remain. None has a fix to apply:
+
+| Crate | Warning | Why it stays |
+|---|---|---|
+| `ttf-parser` 0.25.1 | RUSTSEC-2026-0192, unmaintained | iced's text layout (`cosmic-text`) uses it; waits for iced |
+| `zbus_names` 4.3.5, `zvariant` 5.15.1, `zvariant_derive` 5.15.1 | RUSTSEC-2026-0371, -0370, -0372, unmaintained | `zbus` comes in through iced (`mundy`) and through `keyring` (`secret-service`); waits for those |
+| `lru` 0.16.4 | RUSTSEC-2026-0253, unsound (use-after-free if `LruCache::pop` panics) | In the lock only under `cryoglyph`, the wgpu text renderer, which this build does not enable (iced is pinned to the software renderer); `cargo tree -i lru` finds no path from `nexus-app`. No compatible newer version exists in the lock |
+
+`cargo-audit` is not in CI: the user asked for that. To run it: `cargo install cargo-audit --locked`, then `cargo audit` from `nexus-rs/`. Dependabot (cargo) is on and will propose the updates when upstream ships them.
+
+**Website** (`nexus guard website/package-lock.json`). `npm audit --package-lock-only` (npm 11.16.0, nothing installed, no file changed): 9 vulnerabilities, 1 critical, 7 high, 1 moderate, every one with a fix that needs no major-version change. With `--omit=dev`: 2 (1 critical, 1 high), both in production dependencies as npm counts them. **Nothing was fixed**: the website is stale (see M6 decisions) and changing its lock file is the owner's call.
+
+| Package (locked version) | Severity | What | Fix |
+|---|---|---|---|
+| `vite` 8.3.1 (a direct dependency) | critical | seven advisories for 8.3.0 to 8.3.6, mostly the dev server (a network-exposed dev server can run code) and `launch-editor` | 8.3.7 or later; `package.json` already allows it (`^8.0.16`) |
+| `source-map-js` 1.2.1 (through `vite`) | high | event-loop denial of service, GHSA-68fv-2mgg-jv7q | 1.2.2 |
+| `wrangler` 4.139.0, `@cloudflare/vite-plugin` 1.60.0, `miniflare` 5.20260923.0-alpha | high | through `sharp`, `undici` and `ws` (dev dependencies only) | newer releases |
+| `sharp` 0.35.4, `undici` 7.29.0, `ws` 8.21.0 | high | `sharp`: GHSA-wq5f-xc86-pv6w; `undici`: seventeen advisories up to 7.30.0; `ws`: GHSA-37g9-w4hg-h9qr, memory exhaustion (all dev only) | `sharp` 0.35.5, `ws` 8.23.0, `undici` later than 7.30.0 |
+| `semver` 7.8.5 | moderate | ReDoS, GHSA-rfgr-cjwv-66j6 (dev only) | 7.8.6 |
+
+npm counts `vite` as production because it is listed under `dependencies`, but the critical advisories are about its dev server; whether the built site ships vite at all was not checked. The fix is `npm audit fix` in `nexus guard website/` (no `--force`), then a build and a look at the site. The user.
 
 ## Low and Unconfirmed findings that touch v1
 
