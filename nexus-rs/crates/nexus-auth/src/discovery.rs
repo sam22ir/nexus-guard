@@ -104,6 +104,16 @@ const WRITE_WORDS: &[&str] = &[
     "charges",
     "refund",
     "refunds",
+    // Verbs that end, cancel or hand back something.
+    "cancel",
+    "close",
+    "trigger",
+    "commit",
+    "destroy",
+    "drop",
+    "purge",
+    "wipe",
+    "withdraw",
     // Acting as someone, or with more rights than the user's own.
     "sign",
     "signs",

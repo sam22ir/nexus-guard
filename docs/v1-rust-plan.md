@@ -150,7 +150,7 @@ No agent was found that cannot send a header. If one turns up (Cursor is the onl
 
 ### Not verified in M2
 
-- macOS and Windows CI: the new steps ran on Linux only; the 3-OS matrix has not run on this branch.
+- macOS and Windows CI: the new steps ran on Linux only when this was written. Since then the three-system matrix has run: it passed on PR #33 (head `c167534`).
 - Cursor's header config (see the table).
 - The GitHub read allowlist (19) was not re-checked against the live `tools/list`; GitHub's and Supabase's live lists need an authenticated session; `docs/m3-manual-test.md` section E does the comparison (`m3 tools`).
 - Supabase's live `tools/list` (401 without OAuth). The 14-tool allowlist rests on the source at the pinned commit and on the tool annotations there.
@@ -509,7 +509,7 @@ A fresh-eyes review of master `bfaf9ac` found 0 High, 2 Medium and 10 Low (R1 to
 - **Accepted, documented in `SECURITY.md`:** address checks look at the shape of the name (R5), redaction is exact-string (R6), the agent name in Activity is self-reported (R8), `safe-writes` does not expire (audit F12).
 - **MSRV (R4).** 1.89, with a CI job on the declared minimum.
 
-Not verified: the chunked keychain on a real Windows machine (`docs/m3-manual-test.md`, E2); the `msrv` job and clippy on macOS and Windows for the new code, until CI runs on the pull request.
+On PR #33 (head `c167534`) the `msrv` job ran rustc 1.89.0 and passed, and the test jobs on Linux, macOS and Windows (fmt, clippy and tests) passed. Not verified: the chunked keychain on a real Windows machine (`docs/m3-manual-test.md`, E2), and anything committed after `c167534` until CI runs on it.
 
 ## Open items carried forward
 
