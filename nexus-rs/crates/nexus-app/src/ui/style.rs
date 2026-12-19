@@ -25,6 +25,12 @@ pub struct Colors {
     pub bad_soft: Color,
     pub warn: Color,
     pub warn_soft: Color,
+    /// The colours of the status dots. A dot is a shape, not text, so it only has to reach
+    /// 3:1 against its surface; that lets it be the bright green people expect, where the
+    /// text greens above have to be dark enough to read.
+    pub signal_good: Color,
+    pub signal_bad: Color,
+    pub signal_warn: Color,
 }
 
 const fn rgb(hex: u32) -> Color {
@@ -49,6 +55,9 @@ pub const LIGHT: Colors = Colors {
     bad_soft: rgb(0xFBE0DD),
     warn: rgb(0x7A4F00),
     warn_soft: rgb(0xFCEBC8),
+    signal_good: rgb(0x128A3A),
+    signal_bad: rgb(0xCF2F25),
+    signal_warn: rgb(0xB06A00),
 };
 
 pub const DARK: Colors = Colors {
@@ -69,6 +78,9 @@ pub const DARK: Colors = Colors {
     bad_soft: rgb(0x4A2220),
     warn: rgb(0xF0BC57),
     warn_soft: rgb(0x453514),
+    signal_good: rgb(0x3FCB7A),
+    signal_bad: rgb(0xFF6B60),
+    signal_warn: rgb(0xF0BC57),
 };
 
 pub fn colors(theme: &Theme) -> Colors {
@@ -200,9 +212,9 @@ pub fn dot(tone: Tone) -> impl Fn(&Theme) -> container::Style {
     move |t| {
         let c = colors(t);
         let colour = match tone {
-            Tone::Good => c.good,
-            Tone::Bad => c.bad,
-            Tone::Warn => c.warn,
+            Tone::Good => c.signal_good,
+            Tone::Bad => c.signal_bad,
+            Tone::Warn => c.signal_warn,
             Tone::Neutral | Tone::Accent => c.muted,
         };
         container::Style {
@@ -409,6 +421,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The status dots are shapes: 3:1 against every surface they sit on, and they must
+    /// not be the same colour as the text greens (the light one read as near-black).
+    #[test]
+    fn the_status_dots_stand_out_from_every_surface() {
+        for (name, c) in [("light", LIGHT), ("dark", DARK)] {
+            for surface in [c.bg, c.sidebar, c.surface, c.surface_alt] {
+                for (what, dot) in [
+                    ("good", c.signal_good),
+                    ("bad", c.signal_bad),
+                    ("warn", c.signal_warn),
+                ] {
+                    let ratio = contrast(dot, surface);
+                    assert!(
+                        ratio >= 3.0,
+                        "{name} {what} dot: contrast {ratio:.2} is below 3"
+                    );
+                }
+            }
+        }
+        // In the light theme the dot is a clearer green than the text green, which is
+        // dark enough to read but looks black at dot size.
+        let bright = |c: Color| c.g - c.r.max(c.b);
+        assert!(bright(LIGHT.signal_good) > bright(LIGHT.good));
     }
 
     #[test]

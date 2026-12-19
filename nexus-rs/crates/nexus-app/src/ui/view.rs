@@ -436,6 +436,16 @@ fn verdict_pill(verdict: Verdict) -> El<'static> {
     }
 }
 
+/// The pill for an audit line. A check (an agent asking whether it may) is not a decision
+/// that something ran, so it does not say "Allowed".
+fn entry_pill(e: &nexus_core::audit::AuditEntry) -> El<'static> {
+    if e.check {
+        pill_label("Checked", Tone::Neutral)
+    } else {
+        verdict_pill(e.decision)
+    }
+}
+
 fn activity(model: &Model) -> El<'_> {
     let rows = visible_activity(model);
     let total = rows.len();
@@ -482,7 +492,7 @@ fn activity(model: &Model) -> El<'_> {
                 .size(13)
                 .width(146)
                 .wrapping(Wrapping::None),
-            container(verdict_pill(e.decision)).width(86),
+            container(entry_pill(e)).width(86),
             text(&e.agent).size(13).width(120).wrapping(Wrapping::None),
             text(who).size(13).width(190).wrapping(Wrapping::None),
             container(text(&e.operation).size(13).wrapping(Wrapping::None))
@@ -551,17 +561,24 @@ fn audit_detail(e: &nexus_core::audit::AuditEntry) -> El<'_> {
     container(
         column![
             row![
-                verdict_pill(e.decision),
+                entry_pill(e),
                 text(format!("{} UTC", short_time(&e.ts))).size(13),
                 Space::new().width(Length::Fill),
                 small_button("Close", Msg::SelectAudit(None)),
             ]
             .spacing(12)
             .align_y(Vertical::Center),
-            text(format!(
-                "{} asked {} (account {account}) to run {}.",
-                e.agent, e.service, e.operation
-            ))
+            text(if e.check {
+                format!(
+                    "{} asked whether it may run {} on {} (account {account}). This was only a check: nothing was run.",
+                    e.agent, e.operation, e.service
+                )
+            } else {
+                format!(
+                    "{} asked {} (account {account}) to run {}.",
+                    e.agent, e.service, e.operation
+                )
+            })
             .size(14),
             text("Reason").size(12).style(style::muted),
             text(&e.reason).size(14),

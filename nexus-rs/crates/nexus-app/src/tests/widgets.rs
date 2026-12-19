@@ -644,3 +644,23 @@ fn nothing_the_user_reads_tells_them_to_use_a_terminal() {
         }
     }
 }
+
+#[test]
+fn a_check_line_is_marked_as_a_check_and_says_nothing_was_run() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Activity), NOW);
+    let mut log = long_log(2);
+    log[1].check = true;
+    log[1].operation = "request_access".to_string();
+    update(&mut m, Msg::AuditLoaded(log), NOW);
+    {
+        let mut sim = drawn(&m);
+        assert!(sim.find("Checked").is_ok(), "the row says it was a check");
+    }
+    update(&mut m, Msg::SelectAudit(Some(1)), NOW);
+    let mut sim = drawn(&m);
+    assert!(
+        sim.find("claude-code asked whether it may run request_access on supabase (account Work). This was only a check: nothing was run.")
+            .is_ok()
+    );
+}
