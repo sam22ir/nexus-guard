@@ -70,7 +70,8 @@ nexus-rs/
       data/services.json  the 24-service catalog (a copy of mcp/services.json), bundled with include_str!
     nexus-mcp/          MCP server (HTTP) and upstream MCP client; depends on nexus-core
     nexus-auth/         sign-in: generic MCP OAuth, Supabase, GitHub device flow, token refresh; depends on nexus-core
-    nexus-app/          one binary, `nexus`: `nexus serve` (MCP server, built in M2) and the iced control panel (M4)
+    nexus-app/          one binary, `nexus`: `nexus serve` (MCP server, built in M2) and the iced control panel (M4); M5 adds agent connect, the login service and update checking
+  packaging/            unsigned bundle and smoke-test scripts (M5)
 ```
 
 `services.json` lives inside `nexus-core` (not at the workspace root) so the crate has no path dependency on the repository layout. Other crates read the catalog through `nexus_core::catalog`.
@@ -242,6 +243,57 @@ A real release window on a nested X server (Xephyr), driven with XTEST input: ty
 
 Real sign-ins with any provider (the flows run against `FakeSignIn`; `docs/m3-manual-test.md` has the real steps). Rendering on macOS and Windows (CI builds and tests there; nobody has looked at the window). HiDPI on a real HiDPI display: the nested X server has no monitor, so `WINIT_X11_SCALE_FACTOR` and `Xft.dpi` had no effect. Layout at 200% was checked only through iced's own scale factor (`--scale 200`, demo build); how winit reports a scale factor on each OS is unchecked. Screen readers. Whether real agents write the names the "has called" match expects: the fragments are guesses and are marked in `agents.rs`. Cursor's snippet, whose header support is unconfirmed (the snippet says so). Starting the server from the panel: there is no button; the panel shows the command to run until M5 registers a login service.
 
+## M5 decisions (2026-12-19)
+
+### What was built
+
+Branch `rust-agents-m5`, one commit per step. All of it was run with a temporary home, temporary config folder and fakes for the service manager; no real agent settings, login service or config folder was touched (see "Not verified in M5").
+
+- **Config folder.** The old Node and Tauri app and v1 both used `~/.config/nexus-guard`, and one file name collided (`custom-services.json`). The default folder is now `<old folder>/v1` on every OS (`NEXUS_CONFIG_DIR` is still used as given), and the hand-added services file is `added-services.json`. Reset deletes a fixed list of names only, so a test puts the old app's `custom-services.json`, `write-grants.json` and `binding-scopes.json` beside the v1 files and checks that Reset leaves them. Nothing is migrated: the old files are not read.
+- **Agent connect (`connect.rs`).** Edits each agent's own settings file directly, never through `claude mcp add --header`, so the token is never in argv. Files: Claude Code `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), Codex `~/.codex/config.toml` (or `$CODEX_HOME`), OpenCode `$XDG_CONFIG_HOME/opencode/opencode.json` (`.jsonc` only if it is the only one there), Cursor `~/.cursor/mcp.json`, Gemini CLI `~/.gemini/settings.json`. Rules, each pinned by a test: only the server named `nexus` is touched and every other key, its order and (TOML) the comments around it stay; the old bytes go to a `0600` backup (`<file>.nexus-backup-<time>`) before any change; a file that already matches is not rewritten and gets no backup; the file is written `0600` by an atomic rename, through a symlink if the settings file is one (dotfile managers); JSON with comments, broken TOML and unexpected layouts are refused with fixed wording that never quotes the file; a `nexus` entry that points at another address (the old Node server on port 3939) is replaced only after the panel asks and the user says yes; Claude Code's per-project `nexus` entries override the user-level one, so they are counted and shown but never edited. Disconnect removes only the `nexus` entry. Gemini CLI and Cursor get writers: Cursor's header support is still unconfirmed, and its card says so.
+- **Login service (`service.rs`).** One binary, so the service runs the same program (`current_exe() serve`) and the macOS keychain access list stays valid. A systemd user unit (`nexus-guard.service`, `Restart=on-failure`), a launchd agent (`com.nexusguard.serve`, `RunAtLoad`, output to `serve.log` in the config folder, which Reset also deletes) and a Windows scheduled task (`Nexus Guard server`, log-on trigger, UTF-16 XML imported through `schtasks`) are produced by pure generators that escape the program path (spaces, `%`, `$`, `&`, quotes) and are tested as text. Registering, starting, stopping and removing go through a `ServiceControl` trait; the real one drives `systemctl --user`, `launchctl bootstrap gui/<uid>` and `schtasks`, through a `CommandRunner` that tests replace. No token is in a service file or a command line: the server reads its own `local-server.json`. Without `systemctl` (or `launchctl`, `schtasks`) the panel says what is missing, in words that need no terminal.
+- **Panel.** Agents: a card per agent with Connect, Update, Replace… (asks first, names what it replaces and where the backup goes), Disconnect, the settings file, and the old manual snippet kept under "Settings" for a file Nexus cannot edit. The server card has Set up / Start / Stop / "Use this copy" (when the service points at another copy of the program); Settings has the same plus "Remove from login". First run no longer mentions `nexus serve`: step 1 offers "Set up the Nexus server", and Finish connects the agents that were ticked (or says it could not, if there is no server). A test scans the text of `view.rs`, `model.rs`, `backend.rs`, `service.rs`, `connect.rs` and `update.rs` for "terminal" and the `nexus serve` command.
+- **Update checking (`update.rs`).** A release manifest (JSON) is fetched with its detached Ed25519 signature at the same address plus `.sig`; `ring` verifies the signature over the exact fetched bytes before the manifest is read as JSON; the version must be strictly newer than this program's (equal or older is "up to date", so an old signed manifest cannot cause a downgrade); versions are strict `MAJOR.MINOR.PATCH`; the release page must be https. It only ever links to the release page: nothing is downloaded or run, and nothing is checked until the user presses "Check for updates". The key (`UPDATE_PUBLIC_KEY_B64`) and the address (`UPDATE_MANIFEST_URL`) are empty constants marked NOT SET; while either is empty the card says updates are not switched on and no request is made. Tests use keys generated in the test and a fake fetcher: accept, equal and older version, tampered manifest, tampered signature, wrong key, missing or garbled signature, bad key, http address, bad manifest shapes.
+- **Packaging (`nexus-rs/packaging/`).** `build-bundle.sh` (Linux tar.gz with a `.desktop` file; macOS `.app` in a tar.gz) and `build-bundle.ps1` (Windows zip), all unsigned; `smoke-test.sh` and `smoke-test.ps1` start `nexus serve` against a throwaway folder and home and check `/healthz`, `0600` on `local-server.json` and `0700` on the folder (Unix), a 401 from `/mcp` without the token, and that the token is never printed. The same checks run as `crates/nexus-app/tests/serve_smoke.rs` inside `cargo test`, which CI already runs on all three systems, so `ci.yml` is unchanged and `release.yml` was not touched.
+- **M4 carry-forward.** The server dot in the light theme used the dark text green, which reads as black at 10 px; dots now have their own colours with a 3:1 contrast test against every surface in both themes. The notice banner is an overlay at the bottom of the window (a test proves the page does not move when one appears and that clicks reach the page under it), and scrolling pages get empty room at the end while one shows. Tab focus reaching only text inputs is an iced 0.14 limit and stays recorded below.
+
+### Decisions
+
+- **`request_access` keeps writing an audit line, marked as a check.** The log is where a person looks to see what an agent did, and an agent asking "may I?" is worth seeing, but it is not a run. The line carries `check: true` (absent when false, so old logs read as before), and Activity shows "Checked" and says nothing was run. Nothing else about the gateway changed: decisions are still `allow | block`.
+- **Check-only updates.** Downloading and installing an update needs a hash inside a verified manifest, a place to put the file and a signed installer; none exist, and the rule is never to download and run without verifying. The seam is there (a verified `Release`), not the installer.
+- **The service starts only if nothing answers.** "Set up" registers and starts the service unless `/healthz` already answers, in which case it registers without starting (a second copy could not take the port). "Start" is refused with an explanation while another server answers.
+- **OpenCode layout.** The writer writes `mcp.servers.<name>` (what OpenCode's current docs call V2) and refuses a file that already has V1-style entries directly under `mcp`, rather than mix the two.
+- **Backups are kept.** Each change makes a new `0600` backup next to the file and Nexus never deletes one. They accumulate; a person can delete them.
+- **The Windows login task runs a console program.** A console window may appear at log-on. A `windows`-subsystem build of `nexus serve`, or a tiny launcher, would hide it; neither is built and it has not been seen on Windows.
+
+### Audit-name fragments (`agents.rs`)
+
+| Agent | Fragment | Status |
+|---|---|---|
+| Gemini CLI | `gemini` (the client name is `gemini-cli-mcp-client`) | Confirmed from the CLI's source (`mcp-client.ts`) |
+| OpenCode | `opencode` | Third-party write-ups only |
+| Claude Code, Codex, Cursor | `claude`, `codex`, `cursor` | Guesses: no source was found that names the client name they send |
+
+The match is loose (a fragment inside the name), so a guess that is a substring of the real name still works. What each real agent sends is only known by connecting one and reading `audit.jsonl`; `docs/m5-manual-test.md` has the step.
+
+### Rules in this plan that proved wrong or thin
+
+- **M4's "done when: all v1 flows work without a terminal" is met in the code only.** The panel can now set up and start the server and connect agents, with no terminal step. It has not been run against a real systemd, launchd or Task Scheduler, a real agent, or on macOS or Windows.
+- **The M5 row asked for "installers for 3 OSes pass a smoke test", signing and auto-update.** What exists is unsigned archives and a smoke test that ran on Linux (a bundle from a debug binary, then unpacked and checked), plus the same checks in `cargo test` for all three CI systems. The macOS `.app` path and both PowerShell scripts have never run. Signing needs certificates and accounts, installers (`.msi`, `.dmg`) were not attempted, and auto-update is a signature-checked "is there a newer version", not a self-updater.
+- **M2's OpenCode row (`mcp.servers.nexus`) is the newer layout only.** OpenCode's docs now say "V2"; older versions put server names directly under `mcp`. See "Decisions".
+- **The M4 note that the banner pushes the page down** is closed (overlay).
+- **"Connect via `claude mcp add`" is gone.** The panel writes files only.
+
+### Not verified in M5
+
+- Any real agent (Claude Code, Codex, OpenCode, Cursor, Gemini CLI) reading what Nexus wrote, calling `nexus serve`, and the audit name it sends. This is the step the user must do (`docs/m5-manual-test.md`).
+- Real service registration on any system: systemd user units on Linux (needs a running user manager), launchd on macOS, Task Scheduler on Windows. The generators are tested as text; the commands run against a fake. `launchctl bootstrap gui/<uid>` and the `schtasks /XML` import path in particular have not been run.
+- macOS and Windows: CI runs `cargo test` there (including the serve smoke test); nobody has looked at the window, the `.app`, the scripts or the console window the log-on task would open.
+- The bundle from a release build: the Linux bundle was made from a debug binary.
+- A real update endpoint and key: neither exists; the signature check is tested with keys made in the tests only.
+- Whether a Linux machine without a Secret Service, or with a locked keyring, behaves well when the server needs a token: the smoke test does not read a token from the keychain.
+- Tab reaches only text inputs (iced 0.14); screen readers. Unchanged from M4.
+
 ## What moves from today's Rust
 
 | Move into `nexus-core` | Source (src-tauri/src) |
@@ -302,8 +354,8 @@ Native needs: lists, secret text input, modal confirms, open browser, clipboard,
 | M1 | `nexus-core`: policy, accounts, audit, keychain, config, with ported tests | `cargo test` green on Linux, macOS, Windows |
 | M2 | `nexus-mcp`: server and upstream client (done, Linux only so far) | an MCP client lists tools and a fake provider call is allowed or refused per the spec |
 | M3 | OAuth, GitHub, Supabase flows end to end (built and tested with fakes; the real-account run is `docs/m3-manual-test.md`) | one real account per flow connected and used |
-| M4 | `nexus-app` screens (built, tested with fakes and driven in a real window; no real sign-in yet, see "M4 decisions") | all v1 flows work without a terminal: **not met until M5**, because the server still has to be started with `nexus serve` in a terminal |
-| M5 | Agent connect, packaging, signing, auto-update | installers for 3 OSes pass a smoke test |
+| M4 | `nexus-app` screens (built, tested with fakes and driven in a real window; no real sign-in yet, see "M4 decisions") | all v1 flows work without a terminal: met in the code by M5 (the panel sets up and starts the server); not yet run on a real service manager, agent, macOS or Windows |
+| M5 | Agent connect, login service, unsigned packaging scripts, update checking (check-only); see "M5 decisions" | a bundle passes the serve smoke test (Linux run by hand; all three in `cargo test`). **Not done:** signing, installers, downloading an update, real agent and real service runs |
 | M6 | Open-source prep | licence chosen, local files scrubbed, `SECURITY.md`, CI actions pinned to SHAs |
 
 ## Spike (M0)
@@ -345,9 +397,10 @@ Each milestone runs in a fresh session, so anything not written here is lost. Up
 - **M3 → M4 (closed):** the panel calls `AuthClient::begin_sign_in`, opens the link itself, shows waiting with a cancel button, runs `check_new` before the browser opens and `finish_sign_in` afterwards; "Sign in again" is `AccountTarget::Existing`. The panel never calls a provider except to sign in, so it needs no `TokenRefresher`: only `nexus serve` refreshes. Revoking at the provider on account removal is still not built; removal deletes the keychain entry only.
 - **M3 → M5:** `NEXUS_GITHUB_CLIENT_ID` must be set (run time or build time) for GitHub to appear; release builds need the repository variable, as in `docs/github-app-setup.md`.
 - **M4 (closed):** the spike fixes and the interactions are done (see "M4 decisions"). Still open from it: HiDPI on a real HiDPI display, macOS and Windows rendering, a first look at the real window on each OS.
-- **M4 → M5:** the Agents screen only shows snippets; M5 writes the files (Claude Code, Codex, OpenCode) and decides about Cursor and Gemini CLI. Confirm the audit-name fragments in `agents.rs` against what each real agent sends as its client name. The panel has no button to start the server: it shows `nexus serve` until M5 registers the login service. Offer to start the server from the panel if M5 chooses not to.
-- **M4 → later:** keyboard access (iced 0.14 gives focus to text inputs only), screen readers, and a notice banner that pushes the page down (a click aimed at a button can land on the banner's space). Revisit when iced adds focusable buttons, or if a custom focus layer is cheap.
-- **M5:** `claude mcp add --header` puts the bearer token in argv and shell history, so write agent config files directly. Cursor's header support is unconfirmed. `nexus serve` must end up in the single `nexus-app` binary, because the macOS keychain access list depends on one binary. No real agent (Claude Code, Codex, OpenCode, Gemini CLI) has been run against `nexus serve`; that smoke test touches the user's global agent config, so it is left for the user.
-- **M5:** `request_access` writes an "allow" line to the audit log although nothing runs; decide whether to keep it.
+- **M4 → M5 (closed in code):** the panel writes the agent files (Claude Code, Codex, OpenCode, Cursor, Gemini CLI), sets up and starts the login service, and no longer shows `nexus serve`. Still open: connect a real agent and read the audit name it sends (`agents.rs` fragments: only Gemini's is confirmed from source), and run the service on a real systemd, launchd and Task Scheduler (`docs/m5-manual-test.md`).
+- **M4 → later:** keyboard access (iced 0.14 gives focus to text inputs only) and screen readers. Revisit when iced adds focusable buttons, or if a custom focus layer is cheap. (The banner that pushed the page down is fixed.)
+- **M5 (closed):** `claude mcp add --header` is not used: files are written directly. `nexus serve` is in the single `nexus-app` binary and the service runs that same program. `request_access` keeps its audit line, marked `check: true` (see "M5 decisions").
+- **M5 → M6 (needs the user):** a signing identity per system and the CI secrets; the update key pair (generate offline, put the public half in `UPDATE_PUBLIC_KEY_B64` and the address in `UPDATE_MANIFEST_URL`, both in `update.rs`) and somewhere to host bundles and the signed manifest; `.msi`/`.dmg`/`.AppImage` wrappers if wanted; an optional CI smoke step that builds the unsigned bundle (it needs no secrets but a release build per OS is slow); hiding the Windows console window at log-on; downloading an update (needs the hash from a verified manifest and a signed installer). Cursor's header support is still unconfirmed.
+- **M5 → later:** a person who set the server up by hand and then presses "Set up" gets a service that is registered but not started, so after a reboot the service starts and the hand-started copy is gone; that is the intended end state but the panel does not explain it beyond "The server is running now, but it was not started by this service". Backups next to agent files accumulate.
 - **M6:** `SECURITY.md` records that Nexus trusts an upstream service's tool annotations as an accepted risk, and that the keychain does not protect against a hostile process of the same user on Linux and Windows.
 - **Anytime:** a remote `execute` opens two upstream sessions per call; reuse them if it shows up in practice.
