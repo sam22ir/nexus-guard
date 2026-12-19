@@ -42,9 +42,86 @@ fn resource_string(url: &Url) -> String {
     }
 }
 
-/// Scopes that only read. Asked for at sign-in so the provider itself keeps the token
-/// read-only wherever it lets us. Empty means "no read-only scope advertised"; the caller
-/// then asks for nothing and relies on Nexus's own read-only rule for tools.
+/// Words that say a scope can change, move, grant or spend something. A scope that holds
+/// one of them anywhere, as a whole word between separators (`-`, `_`, `:`, `.`, `/` or a
+/// space), is never requested, whatever else it says: `issues:read_update` starts with
+/// "read" and still writes. Plurals are listed because only whole words match.
+///
+/// This list can never be complete: scope names are the provider's own, so it is a best
+/// effort that keeps the obvious write-like names out of the request. It is not the
+/// security boundary (that is the gateway's annotation rule and the keychain); the consent
+/// screen the provider shows is the check that counts.
+const WRITE_WORDS: &[&str] = &[
+    "write",
+    "writes",
+    "admin",
+    "delete",
+    "deletes",
+    "manage",
+    "all",
+    "full",
+    "access",
+    "update",
+    "updates",
+    "create",
+    "creates",
+    "edit",
+    "edits",
+    "modify",
+    "send",
+    "post",
+    "put",
+    "patch",
+    "execute",
+    "push",
+    "publish",
+    "upload",
+    "insert",
+    "remove",
+    "change",
+    "owner",
+    "root",
+    "grant",
+    "revoke",
+    "invite",
+    "deploy",
+    "import",
+    // Money and approval.
+    "merge",
+    "merges",
+    "approve",
+    "approves",
+    "approval",
+    "approvals",
+    "transfer",
+    "transfers",
+    "pay",
+    "pays",
+    "payment",
+    "payments",
+    "billing",
+    "charge",
+    "charges",
+    "refund",
+    "refunds",
+    // Acting as someone, or with more rights than the user's own.
+    "sign",
+    "signs",
+    "impersonate",
+    "impersonation",
+    "sudo",
+    "superuser",
+    "elevated",
+    "privileged",
+];
+
+/// Scopes whose names say read or view, minus any that also name a write-like word or are a
+/// wildcard. Asked for at sign-in so the provider itself keeps the token read-only wherever
+/// it lets us. Empty means "no read-only scope advertised"; the caller then asks for
+/// nothing and relies on Nexus's own read-only rule for tools.
+///
+/// Best effort, not the boundary: the names are the provider's, and one that says "read"
+/// can still do more than that. See [`WRITE_WORDS`].
 pub(crate) fn read_scopes(supported: &[String]) -> Vec<String> {
     let is_word = |s: &str, word: &str| {
         s.split(|c: char| !c.is_ascii_alphanumeric())
@@ -55,18 +132,10 @@ pub(crate) fn read_scopes(supported: &[String]) -> Vec<String> {
         .filter(|scope| {
             let reads =
                 is_word(scope, "read") || is_word(scope, "viewer") || is_word(scope, "view");
-            // Any word that says the scope can change something. `issues:read_update`
-            // starts with "read" and still writes, so a scope is refused when it holds
-            // one of these words anywhere, whatever else it says.
-            let writes = [
-                "write", "writes", "admin", "delete", "deletes", "manage", "all", "full", "access",
-                "update", "updates", "create", "creates", "edit", "edits", "modify", "send",
-                "post", "put", "patch", "execute", "push", "publish", "upload", "insert", "remove",
-                "change", "owner", "root", "grant", "revoke", "invite", "deploy", "import",
-            ]
-            .iter()
-            .any(|bad| is_word(scope, bad));
-            reads && !writes
+            // A pattern such as `read:*` stands for scopes nobody has looked at.
+            let wildcard = scope.contains(['*', '?']);
+            let writes = WRITE_WORDS.iter().any(|bad| is_word(scope, bad));
+            reads && !wildcard && !writes
         })
         .cloned()
         .collect();

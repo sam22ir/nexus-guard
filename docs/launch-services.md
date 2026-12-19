@@ -76,7 +76,7 @@ The generic engine needs no per-service code.
 What the engine does for you:
 
 - **Sign-in:** finds the service's OAuth addresses from its MCP URL, registers Nexus as a client on the spot (no app to register), and signs in with PKCE. Tokens go straight to the OS keychain from the desktop app; no page or agent sees them.
-- **Least access:** asks only for scopes that read (`read`, `*:read`, `viewer`), plus `offline_access` so the sign-in can renew. A scope that also names a write word (`write`, `update`, `create`, `delete`, `admin`, `manage` and similar) is never asked for. A service that advertises no read scope gets none requested, and Nexus's own rule below is the only limit.
+- **Least access:** asks only for scopes whose names say read or view (`read`, `data:read`, `viewer`), plus `offline_access` so the sign-in can renew. A scope that also names a write-like word (`write`, `update`, `create`, `delete`, `admin`, `manage`, `merge`, `pay` and a longer list) or holds a wildcard is never asked for. Scope names are the provider's, so this is best effort, not a boundary: look at the consent screen. A service that advertises no read scope gets none requested, and Nexus's own rule below is the only limit.
 - **Read-only rule:** only a tool that declares `readOnlyHint: true` (and not `destructiveHint`) is forwarded. A write that declares `destructiveHint: false` runs only when the account's mode is `safe-writes`. Everything else is blocked and never reaches the service. Nexus trusts these labels (see `SECURITY.md`).
 - **Renewal:** `nexus serve` renews an expiring sign-in with the client Nexus registered, before it uses the token, and once more after a 401.
 - **Isolation:** the signed-in account, not one resource.
