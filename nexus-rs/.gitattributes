@@ -1,0 +1,2 @@
+# Raw pixels (the window icon): never convert line endings.
+*.rgba binary
