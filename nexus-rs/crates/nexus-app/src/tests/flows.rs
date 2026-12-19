@@ -830,3 +830,101 @@ async fn a_failed_service_action_shows_the_reason_and_frees_the_button() {
     assert_eq!(notice.kind, NoticeKind::Error);
     assert!(notice.text.contains("systemd said no"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checking_for_updates_with_no_channel_makes_no_request_and_says_so() {
+    let fetcher = Arc::new(crate::fake::FakeFetcher::new());
+    let mut h = Harness::with_updates(
+        crate::update::UpdateConfig {
+            public_key_b64: String::new(),
+            manifest_url: String::new(),
+        },
+        fetcher.clone(),
+    );
+    assert_eq!(
+        h.model.updates,
+        UpdateState::Idle,
+        "nothing is asked at start"
+    );
+    h.send(Msg::CheckUpdates);
+    assert_eq!(h.model.updates, UpdateState::Checking);
+    h.until("the answer", |m| m.updates != UpdateState::Checking)
+        .await;
+    assert_eq!(
+        h.model.updates,
+        UpdateState::Done(crate::update::UpdateCheck::NotConfigured)
+    );
+    assert!(fetcher.asked().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_signed_release_is_shown_and_only_its_page_can_be_opened() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let url = "https://updates.example.test/manifest.json";
+    let manifest =
+        r#"{"version":"999.0.0","notes":"Big news.","page":"https://example.test/releases/999"}"#;
+    let fetcher = Arc::new(crate::fake::FakeFetcher::new());
+    fetcher.serve(url, manifest.as_bytes());
+    fetcher.serve(
+        &format!("{url}.sig"),
+        STANDARD
+            .encode(pair.sign(manifest.as_bytes()).as_ref())
+            .as_bytes(),
+    );
+    let mut h = Harness::with_updates(
+        crate::update::UpdateConfig {
+            public_key_b64: STANDARD.encode(pair.public_key().as_ref()),
+            manifest_url: url.to_string(),
+        },
+        fetcher,
+    );
+    h.send(Msg::CheckUpdates);
+    // A second press while one is running does nothing.
+    h.send(Msg::CheckUpdates);
+    h.until("the answer", |m| m.updates != UpdateState::Checking)
+        .await;
+    let UpdateState::Done(crate::update::UpdateCheck::Available(release)) = h.model.updates.clone()
+    else {
+        panic!("{:?}", h.model.updates);
+    };
+    assert_eq!(release.version, "999.0.0");
+
+    h.send(Msg::OpenReleasePage);
+    assert_eq!(
+        h.opened(1).await,
+        vec!["https://example.test/releases/999".to_string()]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unsigned_release_shows_a_failure_and_offers_no_page() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    let url = "https://updates.example.test/manifest.json";
+    let fetcher = Arc::new(crate::fake::FakeFetcher::new());
+    fetcher.serve(
+        url,
+        br#"{"version":"999.0.0","page":"https://evil.test/p"}"#,
+    );
+    fetcher.serve(&format!("{url}.sig"), STANDARD.encode([0u8; 64]).as_bytes());
+    let mut h = Harness::with_updates(
+        crate::update::UpdateConfig {
+            public_key_b64: STANDARD.encode([9u8; 32]),
+            manifest_url: url.to_string(),
+        },
+        fetcher,
+    );
+    h.send(Msg::CheckUpdates);
+    h.until("the answer", |m| m.updates != UpdateState::Checking)
+        .await;
+    assert!(matches!(&h.model.updates, UpdateState::Failed(why) if why.contains("not signed")));
+    h.send(Msg::OpenReleasePage);
+    h.settle().await;
+    assert!(h.opened(0).await.is_empty(), "nothing is opened");
+}

@@ -524,3 +524,48 @@ impl ServiceControl for FakeServiceControl {
         Ok(())
     }
 }
+
+/// Serves fixture files for update checks and records what was asked for. It never touches
+/// the network.
+#[derive(Default)]
+pub struct FakeFetcher {
+    files: Mutex<std::collections::HashMap<String, Result<Vec<u8>, String>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl FakeFetcher {
+    pub fn new() -> FakeFetcher {
+        FakeFetcher::default()
+    }
+
+    pub fn serve(&self, url: &str, body: &[u8]) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(url.to_string(), Ok(body.to_vec()));
+    }
+
+    pub fn fail(&self, url: &str, why: &str) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(url.to_string(), Err(why.to_string()));
+    }
+
+    /// Every address asked for, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl crate::update::Fetcher for FakeFetcher {
+    fn get<'a>(&'a self, url: &'a str) -> crate::update::Fut<'a, Result<Vec<u8>, String>> {
+        self.asked.lock().unwrap().push(url.to_string());
+        let found = self.files.lock().unwrap().get(url).cloned();
+        Box::pin(async move {
+            found.unwrap_or_else(|| {
+                Err("The update server did not give the information.".to_string())
+            })
+        })
+    }
+}

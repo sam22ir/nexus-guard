@@ -2216,6 +2216,7 @@ dependencies = [
 name = "nexus-app"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "iced",
  "iced_test",
  "nexus-auth",
@@ -2223,6 +2224,7 @@ dependencies = [
  "nexus-mcp",
  "open",
  "png",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

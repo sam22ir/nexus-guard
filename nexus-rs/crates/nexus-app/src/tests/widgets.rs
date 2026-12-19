@@ -664,3 +664,48 @@ fn a_check_line_is_marked_as_a_check_and_says_nothing_was_run() {
             .is_ok()
     );
 }
+
+#[test]
+fn the_updates_card_checks_on_request_and_links_to_a_found_release() {
+    use crate::update::{Release, UpdateCheck};
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Settings), NOW);
+    let mut sim = drawn(&m);
+    sim.click("Check for updates").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CheckUpdates]));
+
+    update(&mut m, Msg::CheckUpdates, NOW);
+    {
+        let mut sim = drawn(&m);
+        assert!(sim.find("Checking…").is_ok());
+        let _ = sim.click("Checking…");
+        assert!(messages(sim).is_empty(), "no second check while one runs");
+    }
+
+    for (result, expected) in [
+        (
+            Ok(UpdateCheck::NotConfigured),
+            "Update checking is not switched on in this build yet: it has no release channel to ask.",
+        ),
+        (Ok(UpdateCheck::UpToDate), "You have the newest version."),
+        (Err("It was ignored.".to_string()), "It was ignored."),
+    ] {
+        update(&mut m, Msg::UpdatesChecked(result), NOW);
+        let mut sim = drawn(&m);
+        assert!(sim.find(expected).is_ok(), "{expected}");
+    }
+
+    update(
+        &mut m,
+        Msg::UpdatesChecked(Ok(UpdateCheck::Available(Release {
+            version: "9.9.9".to_string(),
+            notes: "Faster.".to_string(),
+            page: "https://example.test/9.9.9".to_string(),
+        }))),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    assert!(sim.find("Nexus 9.9.9 is available.").is_ok());
+    sim.click("Open the download page").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::OpenReleasePage]));
+}

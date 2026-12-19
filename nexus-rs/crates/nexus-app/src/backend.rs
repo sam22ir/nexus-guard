@@ -36,6 +36,7 @@ use crate::prefs::{self, Prefs};
 use crate::server::{self, ServerStatus};
 use crate::service::{ServiceControl, ServiceState};
 use crate::signin::{Attempt, Fut, SignInDriver};
+use crate::update::{self, Fetcher, UpdateCheck, UpdateConfig};
 
 pub trait Clock: Send + Sync {
     fn now_secs(&self) -> u64;
@@ -87,6 +88,8 @@ pub trait Backend: Send + Sync + 'static {
     /// `local-server.json`, and goes only into the settings files.
     fn connect_agents(&self, agents: &[AgentId], replace: bool) -> Vec<AgentReport>;
     fn disconnect_agent(&self, agent: AgentId) -> AgentReport;
+    /// Ask whether a newer Nexus exists. Verifies the signed manifest; downloads nothing.
+    fn check_updates(self: Arc<Self>) -> Fut<Result<UpdateCheck, String>>;
     fn reset(&self) -> Result<ResetReport, String>;
     fn open_url(&self, url: &str) -> Result<(), String>;
 
@@ -153,6 +156,7 @@ pub async fn run_effect(backend: Arc<dyn Backend>, effect: Effect) -> Option<Msg
                 .unwrap_or_default();
             Some(Msg::AgentsChanged(reports))
         }
+        Effect::CheckUpdates => Some(Msg::UpdatesChecked(backend.check_updates().await)),
         Effect::DisconnectAgent(agent) => {
             let report = blocking(&backend, move |b| b.disconnect_agent(agent)).await;
             Some(Msg::AgentsChanged(report.into_iter().collect()))
@@ -261,6 +265,9 @@ pub struct Parts {
     pub service: Arc<dyn ServiceControl>,
     /// How long a service action that starts the server waits for it to answer.
     pub server_wait: Duration,
+    /// Which key and address to check for updates, and how to fetch them.
+    pub updates: UpdateConfig,
+    pub fetcher: Arc<dyn Fetcher>,
     /// Whether this build has a GitHub App client id (GitHub sign-in needs one).
     pub github_ready: bool,
 }
@@ -275,6 +282,8 @@ pub struct RealBackend {
     agents: AgentEnv,
     service: Arc<dyn ServiceControl>,
     server_wait: Duration,
+    updates: UpdateConfig,
+    fetcher: Arc<dyn Fetcher>,
     github_ready: bool,
     attempts: Mutex<HashMap<u64, Pending>>,
 }
@@ -291,6 +300,8 @@ impl RealBackend {
             agents: parts.agents,
             service: parts.service,
             server_wait: parts.server_wait,
+            updates: parts.updates,
+            fetcher: parts.fetcher,
             github_ready: parts.github_ready,
             attempts: Mutex::new(HashMap::new()),
         }
@@ -560,6 +571,14 @@ impl Backend for RealBackend {
                     .map_err(failure_of_connect),
             })
             .collect()
+    }
+
+    fn check_updates(self: Arc<Self>) -> Fut<Result<UpdateCheck, String>> {
+        Box::pin(async move {
+            update::check(&self.updates, update::CURRENT_VERSION, &*self.fetcher)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn disconnect_agent(&self, agent: AgentId) -> AgentReport {

@@ -41,6 +41,10 @@ serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps the order of keys in an agent's settings file when Nexus edits it.
 serde_json = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
+# Update checking: the release manifest is signed with Ed25519 and checked with `ring`
+# (already in the build through rustls). `base64` reads the key and the signature.
+ring = "0.17"
+base64 = "0.23"
 png = { version = "0.18", optional = true }
 
 [dev-dependencies]

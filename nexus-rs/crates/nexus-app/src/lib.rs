@@ -23,6 +23,7 @@ pub mod server;
 pub mod service;
 pub mod signin;
 pub mod ui;
+pub mod update;
 pub mod viewmodel;
 
 #[cfg(test)]

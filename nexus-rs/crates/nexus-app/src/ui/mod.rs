@@ -52,6 +52,8 @@ fn build_backend(options: &PanelOptions) -> Result<Arc<dyn Backend>, String> {
         agents: AgentEnv::from_process(),
         service,
         server_wait: std::time::Duration::from_secs(8),
+        updates: crate::update::UpdateConfig::built_in(),
+        fetcher: Arc::new(crate::update::HttpsFetcher),
         github_ready: github.is_some(),
     })))
 }
@@ -92,6 +94,9 @@ fn demo_backend() -> Result<Arc<dyn Backend>, String> {
         agents,
         service: Arc::new(FakeServiceControl::new(ServiceState::NotRegistered)),
         server_wait: Duration::ZERO,
+        // The demo has no release channel either: it shows the "not set up" answer.
+        updates: crate::update::UpdateConfig::built_in(),
+        fetcher: Arc::new(crate::fake::FakeFetcher::new()),
         github_ready: true,
     })))
 }

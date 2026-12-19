@@ -21,6 +21,7 @@ use crate::hidden::Hidden;
 use crate::prefs::{Prefs, ThemePref};
 use crate::server::ServerStatus;
 use crate::service::ServiceState;
+use crate::update::UpdateCheck;
 
 /// How long the browser has to come back. One number for the backend's wait and for the
 /// countdown the model shows.
@@ -142,6 +143,15 @@ pub enum ChangeKind {
     Unchanged,
 }
 
+/// Where an update check stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    Done(UpdateCheck),
+    Failed(String),
+}
+
 /// What connecting or disconnecting one agent did. Holds no secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentChange {
@@ -184,6 +194,10 @@ pub enum Msg {
     ServerLoaded(ServerStatus),
     AgentsLoaded(Vec<DetectedAgent>),
     ServiceLoaded(ServiceState),
+    CheckUpdates,
+    UpdatesChecked(Result<UpdateCheck, String>),
+    /// Open the page of the newer version that was found.
+    OpenReleasePage,
     /// A login-service button.
     ServiceDo(ServiceAction),
     ServiceDone {
@@ -269,6 +283,9 @@ pub enum Effect {
     LoadAgents,
     LoadService,
     Service(ServiceAction),
+    /// Ask the release channel whether a newer Nexus exists. Check only: nothing is
+    /// downloaded.
+    CheckUpdates,
     /// Write Nexus into these agents' settings. `replace` says whether an entry named
     /// `nexus` that points elsewhere may be replaced. The backend reads the access token
     /// itself: it is never in a message.
@@ -385,6 +402,8 @@ pub struct Model {
     pub service: Option<ServiceState>,
     /// A service action that has been asked for and has not finished.
     pub service_busy: Option<ServiceAction>,
+    /// What the Settings "Updates" card shows. Nothing is checked until the user asks.
+    pub updates: UpdateState,
     pub connect_agent: Option<AgentId>,
     pub first_run_agents: BTreeSet<AgentId>,
     next_req: u64,
@@ -419,6 +438,7 @@ impl Model {
             agents: Vec::new(),
             service: None,
             service_busy: None,
+            updates: UpdateState::Idle,
             connect_agent: None,
             first_run_agents: BTreeSet::new(),
             next_req: 1,
@@ -798,6 +818,26 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
                 model.error(NO_SERVER);
                 Vec::new()
             }
+        },
+        Msg::CheckUpdates => {
+            if model.updates == UpdateState::Checking {
+                return Vec::new();
+            }
+            model.updates = UpdateState::Checking;
+            vec![Effect::CheckUpdates]
+        }
+        Msg::UpdatesChecked(result) => {
+            model.updates = match result {
+                Ok(found) => UpdateState::Done(found),
+                Err(message) => UpdateState::Failed(message),
+            };
+            Vec::new()
+        }
+        Msg::OpenReleasePage => match &model.updates {
+            UpdateState::Done(UpdateCheck::Available(release)) => {
+                vec![Effect::OpenUrl(Hidden::new(release.page.clone()))]
+            }
+            _ => Vec::new(),
         },
         Msg::ServiceLoaded(state) => {
             model.service = Some(state);

@@ -7,4 +7,5 @@ mod flows;
 mod harness;
 mod logic;
 mod service;
+mod update;
 mod widgets;

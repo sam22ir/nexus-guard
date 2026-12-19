@@ -15,12 +15,13 @@ use nexus_core::policy::{Mode, Verdict};
 use crate::agents::{AgentId, CURSOR_NOTE, ConnState};
 use crate::model::{
     AddDialog, AddPhase, AuditFilter, Dialog, Flow, Model, Msg, Notice, NoticeKind, Screen,
-    ServiceAction, ServiceInfo, SignInHow,
+    ServiceAction, ServiceInfo, SignInHow, UpdateState,
 };
 use crate::prefs::ThemePref;
 use crate::server::ServerStatus;
 use crate::service::ServiceState;
 use crate::ui::style::{self, Tone};
+use crate::update::UpdateCheck;
 use crate::viewmodel::{
     account_count_text, agent_rows, call_text, short_time, visible_activity, visible_services,
 };
@@ -880,6 +881,59 @@ fn theme_button(pref: ThemePref, current: ThemePref) -> El<'static> {
         .into()
 }
 
+/// Whether a newer Nexus exists. Nothing is asked until the button is pressed, and a newer
+/// version is only ever shown with a link: M5 downloads and installs nothing.
+fn updates_card(model: &Model) -> El<'_> {
+    let checking = model.updates == UpdateState::Checking;
+    let outcome: El<'_> = match &model.updates {
+        UpdateState::Idle | UpdateState::Checking => Space::new().into(),
+        UpdateState::Failed(why) => text(why).size(13).style(style::toned(Tone::Warn)).into(),
+        UpdateState::Done(UpdateCheck::NotConfigured) => muted(
+            "Update checking is not switched on in this build yet: it has no release channel to ask.",
+        )
+        .size(13)
+        .into(),
+        UpdateState::Done(UpdateCheck::UpToDate) => {
+            muted("You have the newest version.").size(13).into()
+        }
+        UpdateState::Done(UpdateCheck::Available(release)) => column![
+            text(format!("Nexus {} is available.", release.version)).size(14),
+            if release.notes.is_empty() {
+                Element::from(Space::new())
+            } else {
+                text(release.notes.clone()).size(13).style(style::muted).into()
+            },
+            primary_button("Open the download page", Some(Msg::OpenReleasePage)),
+            muted("Nexus does not download or install it for you. The page opens in your browser.")
+                .size(12),
+        ]
+        .spacing(6)
+        .into(),
+    };
+    container(
+        column![
+            text("Updates").size(16),
+            text(format!("This is Nexus {}.", crate::update::CURRENT_VERSION))
+                .size(13)
+                .style(style::muted),
+            secondary_button(
+                if checking {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                },
+                (!checking).then_some(Msg::CheckUpdates),
+            ),
+            outcome,
+        ]
+        .spacing(8),
+    )
+    .padding(18)
+    .width(Length::Fill)
+    .style(style::card)
+    .into()
+}
+
 fn settings(model: &Model) -> El<'_> {
     let theme = ThemePref::ALL.iter().fold(row![].spacing(8), |r, &p| {
         r.push(theme_button(p, model.prefs.theme))
@@ -937,6 +991,7 @@ fn settings(model: &Model) -> El<'_> {
         .padding(18)
         .width(Length::Fill)
         .style(style::card),
+        updates_card(model),
         container(
             column![
                 text("Reset").size(16),
