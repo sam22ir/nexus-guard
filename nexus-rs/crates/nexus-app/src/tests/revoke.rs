@@ -228,11 +228,9 @@ async fn a_ticket_is_used_once() {
         panic!("expected a ticket, got {revocation:?}");
     };
     let backend = h.backend.clone();
-    let first = backend
-        .clone()
-        .revoke(vec![("Work".to_string(), ticket)])
-        .await;
-    let second = backend.revoke(vec![("Work".to_string(), ticket)]).await;
+    let ask = || vec![("Work".to_string(), Revocation::Ask(ticket))];
+    let first = backend.clone().revoke(ask()).await;
+    let second = backend.revoke(ask()).await;
     assert_eq!(first, vec![("Work".to_string(), RevokeResult::Revoked)]);
     assert_eq!(second, vec![("Work".to_string(), RevokeResult::OnlyHere)]);
     assert_eq!(h.signin.revoked(), vec!["linear"], "asked once");
@@ -268,7 +266,7 @@ async fn no_message_or_effect_carries_the_sign_in() {
     };
     let effect = Effect::Revoke {
         service_name: "Linear".to_string(),
-        tickets: vec![("Work".to_string(), *ticket)],
+        accounts: vec![("Work".to_string(), Revocation::Ask(*ticket))],
     };
     let revoked = run_effect(backend, effect.clone()).await.unwrap();
     let text = format!("{removed:?} {effect:?} {revoked:?}");
@@ -312,7 +310,7 @@ fn removed_asks_the_provider_after_the_account_is_already_gone_from_the_screen()
         effects,
         vec![Effect::Revoke {
             service_name: "linear".to_string(),
-            tickets: vec![("Work".to_string(), 7)],
+            accounts: vec![("Work".to_string(), Revocation::Ask(7))],
         }]
     );
 }
@@ -349,7 +347,9 @@ fn several_accounts_get_one_plain_notice() {
     );
     let text = m.notice.unwrap().text;
     assert!(text.contains("Removed 2 accounts"), "{text}");
-    assert!(text.contains("revoked 1 of their sign-ins"), "{text}");
+    // Each account is named with its own outcome, so none is lost in a count.
+    assert!(text.contains("Work: Acme revoked it too."), "{text}");
+    assert!(text.contains("Home: Acme did not answer in time"), "{text}");
     assert!(text.contains("may still be valid"), "{text}");
 }
 
@@ -370,4 +370,194 @@ fn the_notice_link_opens_only_what_the_notice_carries() {
     );
     update(&mut m, Msg::DismissNotice, 0);
     assert!(update(&mut m, Msg::OpenNoticeLink, 0).is_empty());
+}
+
+/// A service whose accounts are removed one by one: some settled without asking, one to be
+/// asked. The effect carries them all, and the one final notice names every account.
+#[test]
+fn a_removed_service_names_every_account_in_its_one_notice() {
+    let mut m = model_with_account();
+    let effects = update(
+        &mut m,
+        Msg::ServiceRemoved {
+            id: "acme".to_string(),
+            name: "Acme".to_string(),
+            result: ServiceRemoval {
+                removed_accounts: vec!["Work".to_string(), "Home".to_string()],
+                revocations: vec![
+                    (
+                        "Work".to_string(),
+                        Revocation::Settled(RevokeResult::OnlyHere),
+                    ),
+                    ("Home".to_string(), Revocation::Ask(5)),
+                ],
+                error: None,
+                entry_removed: true,
+            },
+        },
+        0,
+    );
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::Revoke { accounts, .. } if accounts.len() == 2
+    )));
+    update(
+        &mut m,
+        Msg::Revoked {
+            service_name: "Acme".to_string(),
+            results: vec![
+                ("Work".to_string(), RevokeResult::OnlyHere),
+                ("Home".to_string(), RevokeResult::NoAnswer),
+            ],
+        },
+        0,
+    );
+    let text = m.notice.unwrap().text;
+    assert!(
+        text.contains("Work: removed from this computer only"),
+        "{text}"
+    );
+    assert!(text.contains("Home: Acme did not answer in time"), "{text}");
+}
+
+/// When every account was settled without asking anyone, nothing is sent and the notice
+/// still says what became of each.
+#[test]
+fn settled_accounts_alone_ask_nobody_and_are_still_reported() {
+    let mut m = model_with_account();
+    let effects = update(
+        &mut m,
+        Msg::ServiceRemoved {
+            id: "acme".to_string(),
+            name: "Acme".to_string(),
+            result: ServiceRemoval {
+                removed_accounts: vec!["Work".to_string(), "Home".to_string()],
+                revocations: vec![
+                    (
+                        "Work".to_string(),
+                        Revocation::Settled(RevokeResult::OnlyHere),
+                    ),
+                    (
+                        "Home".to_string(),
+                        Revocation::Settled(RevokeResult::OnlyHere),
+                    ),
+                ],
+                error: None,
+                entry_removed: true,
+            },
+        },
+        0,
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Revoke { .. })));
+    let text = m.notice.unwrap().text;
+    assert!(text.contains("Work:") && text.contains("Home:"), "{text}");
+    assert!(text.contains("from this computer only"), "{text}");
+}
+
+/// A service that could not be removed completely: its error stays on screen and the
+/// revocation words go after it, never in its place.
+#[test]
+fn the_revocation_words_never_replace_an_error() {
+    let mut m = model_with_account();
+    update(
+        &mut m,
+        Msg::ServiceRemoved {
+            id: "acme".to_string(),
+            name: "Acme".to_string(),
+            result: ServiceRemoval {
+                removed_accounts: vec!["Work".to_string()],
+                revocations: vec![("Work".to_string(), Revocation::Ask(3))],
+                error: Some("The system keychain is unavailable.".to_string()),
+                entry_removed: false,
+            },
+        },
+        0,
+    );
+    update(
+        &mut m,
+        Msg::Revoked {
+            service_name: "Acme".to_string(),
+            results: vec![("Work".to_string(), RevokeResult::Revoked)],
+        },
+        0,
+    );
+    let notice = m.notice.unwrap();
+    assert_eq!(notice.kind, NoticeKind::Error);
+    assert!(notice.text.contains("is still listed"), "{}", notice.text);
+    assert!(notice.text.contains("revoked it too"), "{}", notice.text);
+}
+
+/// A keychain that deletes the first entry and refuses the rest.
+struct FirstDeleteOnly {
+    inner: MemorySecretStore,
+    deletes: std::sync::atomic::AtomicUsize,
+}
+
+impl SecretStore for FirstDeleteOnly {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, value: &Secret) -> Result<(), SecretError> {
+        self.inner.set(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        if self
+            .deletes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            == 0
+        {
+            self.inner.delete(key)
+        } else {
+            Err(SecretError::new("The system keychain is unavailable."))
+        }
+    }
+}
+
+/// End to end: remove a service with two accounts when the keychain deletes the first and
+/// refuses the second. The service stays listed, the first account's provider is asked, and
+/// the error is still what the person reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_that_stays_listed_still_shows_its_error_after_the_revoke() {
+    let keychain = Arc::new(FirstDeleteOnly {
+        inner: MemorySecretStore::new(),
+        deletes: std::sync::atomic::AtomicUsize::new(usize::MAX / 2),
+    });
+    let mut h = Harness::with_secrets(keychain.clone());
+    h.send(Msg::OpenAddService);
+    h.send(Msg::ServiceNameInput("Acme".to_string()));
+    h.send(Msg::ServiceUrlInput("https://mcp.acme.io/mcp".to_string()));
+    h.send(Msg::AddServiceSubmit);
+    h.until("the service", |m| m.service("acme").is_some())
+        .await;
+    h.add_account("acme", "Work").await;
+    h.add_account("acme", "Home").await;
+    // From here on the first delete works and the next ones are refused.
+    keychain
+        .deletes
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+
+    h.send(Msg::AskRemoveService("acme".to_string()));
+    h.send(Msg::ConfirmRemoveService);
+    h.until("an error", |m| {
+        m.notice
+            .as_ref()
+            .is_some_and(|n| n.kind == NoticeKind::Error)
+    })
+    .await;
+    h.settle().await;
+
+    assert!(
+        h.model.service("acme").is_some(),
+        "the service stays listed"
+    );
+    assert_eq!(h.store().accounts().len(), 1, "one account is left");
+    assert_eq!(
+        h.signin.revoked(),
+        vec!["acme"],
+        "only the removed one was asked"
+    );
+    let notice = notice(&h.model);
+    assert_eq!(notice.kind, NoticeKind::Error, "{}", notice.text);
+    assert!(notice.text.contains("is still listed"), "{}", notice.text);
+    assert!(notice.text.contains("revoked it too"), "{}", notice.text);
 }

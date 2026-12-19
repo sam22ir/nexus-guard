@@ -92,9 +92,13 @@ pub trait Backend: Send + Sync + 'static {
     /// provider can be asked to revoke it. Removing never waits on a provider: the answer
     /// is a ticket for [`Backend::revoke`], or what is already settled.
     fn remove_account(&self, service: &str, label: &str) -> Result<Revocation, String>;
-    /// Ask each provider to revoke the sign-ins held under these tickets (label, ticket).
-    /// Best effort, one short try each, never an error.
-    fn revoke(self: Arc<Self>, tickets: Vec<(String, u64)>) -> Fut<Vec<(String, RevokeResult)>>;
+    /// Ask the provider to revoke the sign-ins held under the tickets in `accounts`, and give
+    /// an answer for every account (a settled one is passed through). Best effort, one short
+    /// try each, never an error.
+    fn revoke(
+        self: Arc<Self>,
+        accounts: Vec<(String, Revocation)>,
+    ) -> Fut<Vec<(String, RevokeResult)>>;
     fn read_audit(&self) -> Vec<AuditEntry>;
     fn server_status(&self) -> ServerStatus;
     fn detect_agents(&self) -> Vec<DetectedAgent>;
@@ -237,9 +241,9 @@ pub async fn run_effect(backend: Arc<dyn Backend>, effect: Effect) -> Option<Msg
         }
         Effect::Revoke {
             service_name,
-            tickets,
+            accounts,
         } => {
-            let results = backend.revoke(tickets).await;
+            let results = backend.revoke(accounts).await;
             Some(Msg::Revoked {
                 service_name,
                 results,
@@ -667,21 +671,31 @@ impl Backend for RealBackend {
             .map_err(store_text)
     }
 
-    fn revoke(self: Arc<Self>, tickets: Vec<(String, u64)>) -> Fut<Vec<(String, RevokeResult)>> {
+    fn revoke(
+        self: Arc<Self>,
+        accounts: Vec<(String, Revocation)>,
+    ) -> Fut<Vec<(String, RevokeResult)>> {
         Box::pin(async move {
             let mut results = Vec::new();
             // One at a time: each has its own short limit, and the accounts are already
             // gone, so nothing waits on this but the notice.
-            for (label, ticket) in tickets {
-                let held = self.revocable().remove(&ticket);
-                let result = match held {
-                    None => RevokeResult::OnlyHere,
-                    Some((service, record)) => match self.signin.revoke(service, record).await {
-                        RevokeOutcome::Revoked => RevokeResult::Revoked,
-                        RevokeOutcome::NotOffered => RevokeResult::NotOffered,
-                        RevokeOutcome::NoAnswer => RevokeResult::NoAnswer,
-                        RevokeOutcome::Refused => RevokeResult::OnlyHere,
-                    },
+            for (label, revocation) in accounts {
+                let result = match revocation {
+                    Revocation::Settled(result) => result,
+                    Revocation::Ask(ticket) => {
+                        let held = self.revocable().remove(&ticket);
+                        match held {
+                            None => RevokeResult::OnlyHere,
+                            Some((service, record)) => {
+                                match self.signin.revoke(service, record).await {
+                                    RevokeOutcome::Revoked => RevokeResult::Revoked,
+                                    RevokeOutcome::NotOffered => RevokeResult::NotOffered,
+                                    RevokeOutcome::NoAnswer => RevokeResult::NoAnswer,
+                                    RevokeOutcome::Refused => RevokeResult::OnlyHere,
+                                }
+                            }
+                        }
+                    }
                 };
                 results.push((label, result));
             }

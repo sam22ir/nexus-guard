@@ -392,11 +392,12 @@ pub enum Effect {
         service: String,
         label: String,
     },
-    /// Ask the provider to revoke the sign-ins of accounts that are already removed.
-    /// Each ticket names one saved sign-in the backend is holding; none holds a token.
+    /// Ask the provider to revoke the sign-ins of accounts that are already removed, and
+    /// answer for every account (those already settled come back as they are). A ticket
+    /// names one saved sign-in the backend is holding; none holds a token.
     Revoke {
         service_name: String,
-        tickets: Vec<(String, u64)>,
+        accounts: Vec<(String, Revocation)>,
     },
     BeginSignIn {
         req: u64,
@@ -947,7 +948,7 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
                         ));
                         vec![Effect::Revoke {
                             service_name,
-                            tickets: vec![(label, ticket)],
+                            accounts: vec![(label, Revocation::Ask(ticket))],
                         }]
                     }
                     Revocation::Settled(result) => {
@@ -966,7 +967,7 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
             service_name,
             results,
         } => {
-            model.notice = Some(revoked_notice(&service_name, &results));
+            apply_revocation(model, &service_name, &results);
             Vec::new()
         }
         Msg::OpenNoticeLink => match model.notice.as_ref().and_then(|n| n.link.as_ref()) {
@@ -1332,20 +1333,61 @@ fn service_removed(
         });
     }
     let mut effects = vec![Effect::LoadServices, Effect::LoadAccounts];
-    let tickets: Vec<(String, u64)> = result_revocations
+    if result_revocations
         .iter()
-        .filter_map(|(label, r)| match r {
-            Revocation::Ask(ticket) => Some((label.clone(), *ticket)),
-            Revocation::Settled(_) => None,
-        })
-        .collect();
-    if !tickets.is_empty() {
+        .any(|(_, r)| matches!(r, Revocation::Ask(_)))
+    {
+        // Every account goes along, the settled ones too, so the final notice names them all.
         effects.push(Effect::Revoke {
             service_name: name,
-            tickets,
+            accounts: result_revocations,
         });
+    } else if !result_revocations.is_empty() {
+        let settled: Vec<(String, RevokeResult)> = result_revocations
+            .into_iter()
+            .filter_map(|(label, r)| match r {
+                Revocation::Settled(result) => Some((label, result)),
+                Revocation::Ask(_) => None,
+            })
+            .collect();
+        apply_revocation(model, &name, &settled);
     }
     effects
+}
+
+/// Show what the providers said. When an error is on screen (a service that could not be
+/// removed completely) the words go after it, so the error is never replaced by good news.
+fn apply_revocation(model: &mut Model, service_name: &str, results: &[(String, RevokeResult)]) {
+    let fresh = revoked_notice(service_name, results);
+    match model.notice.as_mut() {
+        Some(shown) if shown.kind == NoticeKind::Error => {
+            shown.text.push(' ');
+            shown.text.push_str(&fresh.text);
+            if fresh.link.is_some() {
+                shown.link = fresh.link;
+            }
+        }
+        _ => model.notice = Some(fresh),
+    }
+}
+
+/// What became of one account's sign-in at its provider, as the end of a sentence.
+fn account_phrase(service_name: &str, result: RevokeResult) -> String {
+    match result {
+        RevokeResult::Revoked => format!("{service_name} revoked it too"),
+        RevokeResult::NotOffered => format!(
+            "{service_name} has no way to revoke it from here, so it may still be valid there"
+        ),
+        RevokeResult::GithubManual => format!(
+            "revoke it at GitHub by hand, under Authorized GitHub Apps ({GITHUB_AUTHORIZED_APPS})"
+        ),
+        RevokeResult::NoAnswer => {
+            format!("{service_name} did not answer in time, so it may still be valid there")
+        }
+        RevokeResult::OnlyHere => format!(
+            "removed from this computer only; {service_name} could not revoke it, so it may still be valid there"
+        ),
+    }
 }
 
 /// The one plain notice for what the providers said about the accounts just removed.
@@ -1384,15 +1426,26 @@ fn revoked_notice(service_name: &str, results: &[(String, RevokeResult)]) -> Not
                 .filter(|(_, r)| *r == RevokeResult::Revoked)
                 .count();
             let total = many.len();
+            if many.iter().any(|(_, r)| *r == RevokeResult::GithubManual) {
+                link = Some(NoticeLink {
+                    label: "Open GitHub".to_string(),
+                    url: GITHUB_AUTHORIZED_APPS.to_string(),
+                });
+            }
             if revoked == total {
                 format!(
                     "Removed {total} accounts from this computer. {service_name} revoked all of their sign-ins too."
                 )
             } else {
-                format!(
-                    "Removed {total} accounts from this computer. {service_name} revoked {revoked} of their sign-ins; the other {} may still be valid there, so check your {service_name} account settings.",
-                    total - revoked
-                )
+                // Each account by name, so none is lost in a count.
+                let each = many
+                    .iter()
+                    .map(|(label, result)| {
+                        format!("{label}: {}.", account_phrase(service_name, *result))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("Removed {total} accounts from this computer. {each}")
             }
         }
     };
