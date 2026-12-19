@@ -458,11 +458,17 @@ impl Raw {
             head.push_str(&format!("content-length: {}\r\n", body.len()));
         }
         head.push_str("connection: close\r\n\r\n");
-        stream.write_all(head.as_bytes()).await.unwrap();
+        // Head and body go out in one write. A server that refuses a request from its
+        // headers alone (a bad Host or Origin) answers and closes without reading the body;
+        // if the body arrives later, in a second segment, the close finds unread data and
+        // Windows answers with a reset that throws the reply away. In one write the body is
+        // already in the server's first read. A server that rejects a big body early may
+        // still close before it is all sent, so a failed write is not an error.
+        let mut wire = head.into_bytes();
         if let Some(body) = body {
-            // A server that rejects a big body early may close before it is all sent.
-            let _ = stream.write_all(body).await;
+            wire.extend_from_slice(body);
         }
+        let _ = stream.write_all(&wire).await;
         let mut raw = Vec::new();
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(10),
