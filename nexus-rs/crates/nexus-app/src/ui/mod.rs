@@ -79,6 +79,7 @@ fn demo_backend() -> Result<Arc<dyn Backend>, String> {
     seed_demo_data(&paths, &secrets)?;
     // Agent settings are written inside the demo folder, never into the real home.
     let demo_home = paths.dir().join("demo-home");
+    crate::fake::seed_demo_home(&demo_home)?;
     let agents = AgentEnv {
         home: Some(demo_home),
         ..AgentEnv::default()

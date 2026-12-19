@@ -1,7 +1,8 @@
 //! `nexus serve`: the Nexus MCP server, in the foreground.
 //!
-//! Registering it as a login service is a later milestone; for now it runs until Ctrl-C or
-//! SIGTERM. This module never touches the UI.
+//! It runs until Ctrl-C or SIGTERM. Normally the login service starts it (see `service`; the
+//! panel's Agents and Settings screens set that up), so nobody has to run this by hand.
+//! This module never touches the UI.
 
 use std::sync::Arc;
 

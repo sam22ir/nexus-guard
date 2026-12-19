@@ -680,12 +680,14 @@ fn service_controls(model: &Model) -> El<'_> {
             running,
             up_to_date,
         }) => {
-            let mut col = column![muted(if *running {
-                "Starts when you log in, and is running now."
-            } else {
-                "Starts when you log in. It is stopped now."
-            })]
-            .spacing(8);
+            let line = match (*running, model.server.is_running()) {
+                (true, _) => "Starts when you log in, and is running now.",
+                (false, true) => {
+                    "Starts when you log in. The server is running now, but it was not started by this service."
+                }
+                (false, false) => "Starts when you log in. It is stopped now.",
+            };
+            let mut col = column![muted(line)].spacing(8);
             let mut buttons = row![].spacing(8);
             buttons = buttons.push(if *running {
                 button_for("Stop", ServiceAction::Stop, false)

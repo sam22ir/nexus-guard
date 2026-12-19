@@ -226,6 +226,26 @@ fn rfc3339_utc(secs: u64) -> String {
     )
 }
 
+/// A believable home for `--demo`: Claude Code and Codex look installed, and Claude Code's
+/// settings still have a `nexus` entry for the old Node server on port 3939, so the Agents
+/// screen has something to replace. Writes only inside `home`, which is a demo folder.
+#[cfg(feature = "demo")]
+pub fn seed_demo_home(home: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(home.join(".claude")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(home.join(".codex")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{
+  "theme": "dark",
+  "mcpServers": {
+    "nexus": { "type": "http", "url": "http://127.0.0.1:3939/mcp" }
+  }
+}
+"#,
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// Sample accounts, modes and activity for `--demo`, written into the (temporary) config
 /// folder and the in-memory keychain. Does nothing if the folder already has accounts.
 #[cfg(feature = "demo")]

@@ -9,7 +9,7 @@ use iced::Task;
 use iced::window::{self, Screenshot};
 
 use crate::agents::AgentId;
-use crate::model::{AuditFilter, Msg, Screen};
+use crate::model::{AuditFilter, Msg, Screen, ServiceAction};
 use crate::prefs::ThemePref;
 use crate::ui::app::{App, Message};
 use nexus_core::policy::Verdict;
@@ -26,6 +26,9 @@ enum Action {
     Msg(Msg),
     /// Select the newest blocked line in the activity log.
     SelectBlocked,
+    /// Put the demo agents' settings back as they were (the old `nexus` entry in Claude
+    /// Code), so the light and dark runs start from the same place.
+    ResetDemoAgents,
 }
 
 struct Step {
@@ -130,21 +133,50 @@ impl Tour {
                 m(Msg::SetAuditFilter(AuditFilter::All)),
                 m(Msg::AuditSearch(String::new())),
             ]));
+            steps.push(silent(vec![
+                Action::ResetDemoAgents,
+                m(Msg::ServiceDo(ServiceAction::Remove)),
+            ]));
             steps.push(step(
                 "agents",
                 t,
                 700,
+                vec![m(Msg::Navigate(Screen::Agents))],
+            ));
+            steps.push(step(
+                "agents-replace-confirm",
+                t,
+                300,
+                vec![m(Msg::ConnectAgent(AgentId::ClaudeCode))],
+            ));
+            steps.push(step(
+                "agents-connected",
+                t,
+                900,
+                vec![m(Msg::ConfirmReplace)],
+            ));
+            steps.push(silent(vec![m(Msg::DismissNotice)]));
+            steps.push(step(
+                "agents-login-service",
+                t,
+                900,
                 vec![
-                    m(Msg::Navigate(Screen::Agents)),
-                    m(Msg::ShowConnect(Some(AgentId::ClaudeCode))),
+                    m(Msg::ServiceDo(ServiceAction::SetUp)),
+                    m(Msg::ShowConnect(Some(AgentId::Codex))),
                 ],
             ));
+            steps.push(silent(vec![
+                m(Msg::ShowConnect(None)),
+                Action::ResetDemoAgents,
+                m(Msg::ServiceDo(ServiceAction::Remove)),
+            ]));
             steps.push(step(
                 "settings",
                 t,
                 300,
                 vec![m(Msg::Navigate(Screen::Settings))],
             ));
+            steps.push(step("settings-updates", t, 600, vec![m(Msg::CheckUpdates)]));
             steps.push(step("settings-reset", t, 300, vec![m(Msg::AskReset)]));
             steps.push(silent(vec![m(Msg::CloseDialog)]));
         }
@@ -192,6 +224,13 @@ pub fn update(app: &mut App, msg: TourMsg) -> Task<Message> {
                             .iter()
                             .rposition(|e| e.decision == Verdict::Block);
                         Msg::SelectAudit(found)
+                    }
+                    Action::ResetDemoAgents => {
+                        let home = std::path::Path::new(&app.model.config_dir).join("demo-home");
+                        if let Err(e) = crate::fake::seed_demo_home(&home) {
+                            eprintln!("tour: could not reset the demo agents: {e}");
+                        }
+                        Msg::Refresh
                     }
                 };
                 tasks.push(app.apply(msg));
