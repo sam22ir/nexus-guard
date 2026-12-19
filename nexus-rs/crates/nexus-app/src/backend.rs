@@ -23,13 +23,18 @@ use nexus_core::config_dir::ConfigPaths;
 use nexus_core::policy::Mode;
 use nexus_core::secrets::SecretStore;
 
-use crate::agents::{AgentEnv, DetectedAgent, detect};
+use nexus_mcp::local::LocalAccess;
+
+use crate::agents::{AgentEnv, AgentId, ConnState, Connection, DetectedAgent, detect};
+use crate::connect::{self, Action, ConnectError, EntryState, Replace, Target};
 use crate::model::{
-    AUDIT_LIMIT, AttemptInfo, Effect, FailureKind, Msg, ResetReport, ServiceInfo, SignInFailure,
+    AUDIT_LIMIT, AgentChange, AgentFailure, AgentReport, AttemptInfo, ChangeKind, Effect,
+    FailureKind, Msg, ResetReport, ServiceAction, ServiceInfo, ServiceReport, SignInFailure,
     SignInHow,
 };
 use crate::prefs::{self, Prefs};
 use crate::server::{self, ServerStatus};
+use crate::service::{ServiceControl, ServiceState};
 use crate::signin::{Attempt, Fut, SignInDriver};
 
 pub trait Clock: Send + Sync {
@@ -74,6 +79,14 @@ pub trait Backend: Send + Sync + 'static {
     fn read_audit(&self) -> Vec<AuditEntry>;
     fn server_status(&self) -> ServerStatus;
     fn detect_agents(&self) -> Vec<DetectedAgent>;
+    fn service_state(&self) -> ServiceState;
+    /// Run one login-service action, waiting (a few seconds at most) for the server to answer
+    /// when the action starts it.
+    fn service_action(&self, action: ServiceAction) -> Result<ServiceReport, String>;
+    /// Write Nexus into each agent's settings. The access token is read here, from
+    /// `local-server.json`, and goes only into the settings files.
+    fn connect_agents(&self, agents: &[AgentId], replace: bool) -> Vec<AgentReport>;
+    fn disconnect_agent(&self, agent: AgentId) -> AgentReport;
     fn reset(&self) -> Result<ResetReport, String>;
     fn open_url(&self, url: &str) -> Result<(), String>;
 
@@ -121,6 +134,28 @@ pub async fn run_effect(backend: Arc<dyn Backend>, effect: Effect) -> Option<Msg
         Effect::LoadAgents => {
             let agents = blocking(&backend, |b| b.detect_agents()).await;
             Some(Msg::AgentsLoaded(agents.unwrap_or_default()))
+        }
+        Effect::LoadService => {
+            let state = blocking(&backend, |b| b.service_state()).await;
+            Some(Msg::ServiceLoaded(state.unwrap_or_else(|| {
+                ServiceState::Unavailable(BROKEN.to_string())
+            })))
+        }
+        Effect::Service(action) => {
+            let result = blocking(&backend, move |b| b.service_action(action))
+                .await
+                .unwrap_or_else(|| Err(BROKEN.to_string()));
+            Some(Msg::ServiceDone { action, result })
+        }
+        Effect::ConnectAgents { agents, replace } => {
+            let reports = blocking(&backend, move |b| b.connect_agents(&agents, replace))
+                .await
+                .unwrap_or_default();
+            Some(Msg::AgentsChanged(reports))
+        }
+        Effect::DisconnectAgent(agent) => {
+            let report = blocking(&backend, move |b| b.disconnect_agent(agent)).await;
+            Some(Msg::AgentsChanged(report.into_iter().collect()))
         }
         Effect::SetMode {
             service,
@@ -222,6 +257,10 @@ pub struct Parts {
     pub opener: Arc<dyn LinkOpener>,
     pub clock: Arc<dyn Clock>,
     pub agents: AgentEnv,
+    /// The login service: the real one in a normal run, a fake in tests and `--demo`.
+    pub service: Arc<dyn ServiceControl>,
+    /// How long a service action that starts the server waits for it to answer.
+    pub server_wait: Duration,
     /// Whether this build has a GitHub App client id (GitHub sign-in needs one).
     pub github_ready: bool,
 }
@@ -234,6 +273,8 @@ pub struct RealBackend {
     opener: Arc<dyn LinkOpener>,
     clock: Arc<dyn Clock>,
     agents: AgentEnv,
+    service: Arc<dyn ServiceControl>,
+    server_wait: Duration,
     github_ready: bool,
     attempts: Mutex<HashMap<u64, Pending>>,
 }
@@ -248,6 +289,8 @@ impl RealBackend {
             opener: parts.opener,
             clock: parts.clock,
             agents: parts.agents,
+            service: parts.service,
+            server_wait: parts.server_wait,
             github_ready: parts.github_ready,
             attempts: Mutex::new(HashMap::new()),
         }
@@ -261,6 +304,80 @@ impl RealBackend {
 
     fn store(&self) -> Result<AccountStore, String> {
         AccountStore::open(&self.paths).map_err(store_text)
+    }
+
+    /// Wait for the server to answer `/healthz`, for at most `server_wait`.
+    fn wait_for_server(&self) -> bool {
+        let give_up = std::time::Instant::now() + self.server_wait;
+        loop {
+            if server::probe(&self.paths, Duration::from_millis(400)).is_running() {
+                return true;
+            }
+            if std::time::Instant::now() >= give_up {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    fn connection_of(
+        &self,
+        agent: AgentId,
+        url: Option<&str>,
+        access: Option<&LocalAccess>,
+    ) -> Connection {
+        let target = match (url, access) {
+            (Some(url), Some(access)) => Some(Target {
+                url,
+                token: access.token().expose(),
+                now: 0,
+            }),
+            _ => None,
+        };
+        let file = connect::config_file(agent, &self.agents)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        match connect::inspect(agent, &self.agents, target) {
+            Ok(seen) => Connection {
+                file: seen.file.display().to_string(),
+                state: match seen.state {
+                    EntryState::Absent => ConnState::NotConnected,
+                    EntryState::Current => ConnState::Connected,
+                    EntryState::Outdated => ConnState::NeedsUpdate,
+                    EntryState::Other { what } => ConnState::Elsewhere { what },
+                },
+                project_entries: seen.project_entries,
+            },
+            Err(error) => Connection {
+                file,
+                state: ConnState::CannotEdit {
+                    why: error.to_string(),
+                },
+                project_entries: 0,
+            },
+        }
+    }
+}
+
+fn change_of(change: connect::Change) -> AgentChange {
+    AgentChange {
+        kind: match change.action {
+            Action::Added => ChangeKind::Added,
+            Action::Updated => ChangeKind::Updated,
+            Action::Replaced => ChangeKind::Replaced,
+            Action::Removed => ChangeKind::Removed,
+            Action::Unchanged => ChangeKind::Unchanged,
+        },
+        file: change.file.display().to_string(),
+        backup: change.backup.map(|p| p.display().to_string()),
+        project_entries: change.project_entries,
+    }
+}
+
+fn failure_of_connect(error: ConnectError) -> AgentFailure {
+    match error {
+        ConnectError::NeedsReplace { what } => AgentFailure::NeedsReplace { what },
+        other => AgentFailure::Other(other.to_string()),
     }
 }
 
@@ -361,7 +478,112 @@ impl Backend for RealBackend {
     }
 
     fn detect_agents(&self) -> Vec<DetectedAgent> {
-        detect(&self.agents)
+        let access = LocalAccess::load(&self.paths).ok().flatten();
+        let url = access.as_ref().map(|a| a.url());
+        let mut agents = detect(&self.agents);
+        for agent in &mut agents {
+            agent.connection = self.connection_of(agent.id, url.as_deref(), access.as_ref());
+        }
+        agents
+    }
+
+    fn service_state(&self) -> ServiceState {
+        self.service.state()
+    }
+
+    fn service_action(&self, action: ServiceAction) -> Result<ServiceReport, String> {
+        let running_now = || server::probe(&self.paths, Duration::from_millis(700)).is_running();
+        match action {
+            ServiceAction::SetUp => {
+                // A server already running some other way would make a second copy fail
+                // on its port: register without starting then.
+                let start = !running_now();
+                self.service.register(start)?;
+            }
+            ServiceAction::Update => {
+                let was_running = matches!(
+                    self.service.state(),
+                    ServiceState::Registered { running: true, .. }
+                );
+                self.service.register(false)?;
+                if was_running {
+                    self.service.stop()?;
+                    self.service.start()?;
+                }
+            }
+            ServiceAction::Start => self.service.start()?,
+            ServiceAction::Stop => self.service.stop()?,
+            ServiceAction::Remove => self.service.unregister()?,
+        }
+        let starts = matches!(
+            action,
+            ServiceAction::SetUp | ServiceAction::Start | ServiceAction::Update
+        );
+        Ok(ServiceReport {
+            state: self.service.state(),
+            server_up: if starts {
+                self.wait_for_server()
+            } else {
+                running_now()
+            },
+        })
+    }
+
+    fn connect_agents(&self, agents: &[AgentId], replace: bool) -> Vec<AgentReport> {
+        let access = match LocalAccess::load(&self.paths) {
+            Ok(Some(access)) => access,
+            Ok(None) | Err(_) => {
+                return agents
+                    .iter()
+                    .map(|&agent| AgentReport {
+                        agent,
+                        result: Err(AgentFailure::Other(
+                            "the Nexus server has not been set up yet".to_string(),
+                        )),
+                    })
+                    .collect();
+            }
+        };
+        let url = access.url();
+        let target = Target {
+            url: &url,
+            token: access.token().expose(),
+            now: self.clock.now_secs(),
+        };
+        let replace = if replace { Replace::Yes } else { Replace::No };
+        agents
+            .iter()
+            .map(|&agent| AgentReport {
+                agent,
+                result: connect::connect(agent, &self.agents, target, replace)
+                    .map(change_of)
+                    .map_err(failure_of_connect),
+            })
+            .collect()
+    }
+
+    fn disconnect_agent(&self, agent: AgentId) -> AgentReport {
+        let result = match LocalAccess::load(&self.paths) {
+            Ok(Some(access)) => {
+                let url = access.url();
+                connect::disconnect(
+                    agent,
+                    &self.agents,
+                    Target {
+                        url: &url,
+                        token: access.token().expose(),
+                        now: self.clock.now_secs(),
+                    },
+                )
+                .map(change_of)
+                .map_err(failure_of_connect)
+            }
+            Ok(None) | Err(_) => Err(AgentFailure::Other(
+                "the Nexus server has not been set up, so Nexus cannot tell which entry is its own"
+                    .to_string(),
+            )),
+        };
+        AgentReport { agent, result }
     }
 
     fn reset(&self) -> Result<ResetReport, String> {
@@ -392,6 +614,7 @@ impl Backend for RealBackend {
             audit,
             PathBuf::from(rotated),
             self.paths.custom_services(),
+            self.paths.dir().join("serve.log"),
             prefs::prefs_path(&self.paths),
         ] {
             match std::fs::remove_file(&file) {

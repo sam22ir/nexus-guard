@@ -8,11 +8,12 @@ use nexus_core::accounts::Account;
 use nexus_core::audit::AuditEntry;
 use nexus_core::policy::{Mode, Verdict};
 
-use crate::agents::{AgentId, DetectedAgent};
+use crate::agents::{AgentId, Connection, DetectedAgent};
 use crate::hidden::Hidden;
 use crate::model::*;
 use crate::prefs::Prefs;
 use crate::server::ServerStatus;
+use crate::service::ServiceState;
 use crate::ui::style;
 use crate::ui::view::{self, ADD_LABEL_ID};
 
@@ -395,6 +396,7 @@ fn the_access_token_is_masked_and_never_drawn_as_text() {
             id: AgentId::ClaudeCode,
             installed: true,
             found: "x".to_string(),
+            connection: Connection::unknown(),
         }]),
         NOW,
     );
@@ -462,4 +464,183 @@ fn the_theme_buttons_pick_a_theme() {
     sim.click("Copy path").unwrap();
     assert!(matches!(messages(sim).as_slice(), [Msg::CopyConfigPath]));
     let _ = Theme::Light;
+}
+
+fn running(m: &mut Model) {
+    update(
+        m,
+        Msg::ServerLoaded(ServerStatus::Running {
+            port: 20123,
+            token: Hidden::new("ab".repeat(32)),
+        }),
+        NOW,
+    );
+}
+
+fn with_agent(m: &mut Model, state: crate::agents::ConnState) {
+    update(
+        m,
+        Msg::AgentsLoaded(vec![DetectedAgent {
+            id: AgentId::ClaudeCode,
+            installed: true,
+            found: "`claude` is on your PATH".to_string(),
+            connection: Connection {
+                file: "/home/test/.claude.json".to_string(),
+                state,
+                project_entries: 0,
+            },
+        }]),
+        NOW,
+    );
+}
+
+#[test]
+fn a_notice_does_not_move_the_page_under_it() {
+    for (screen, anchor) in [(Screen::Agents, "Refresh"), (Screen::Settings, "Reset")] {
+        let mut m = model();
+        update(&mut m, Msg::Navigate(screen), NOW);
+        let top = |m: &Model| {
+            let mut sim = drawn(m);
+            sim.find(anchor)
+                .unwrap_or_else(|_| panic!("{anchor} is on {screen:?}"))
+                .visible_bounds()
+                .unwrap()
+        };
+        let before = top(&m);
+        update(
+            &mut m,
+            Msg::LinkFailed("Could not open the browser.".to_string()),
+            NOW,
+        );
+        assert!(m.notice.is_some());
+        let mut sim = drawn(&m);
+        assert!(
+            sim.find("Could not open the browser.").is_ok(),
+            "the notice is drawn"
+        );
+        assert_eq!(top(&m), before, "{screen:?} moved when a notice appeared");
+    }
+}
+
+#[test]
+fn the_agents_screen_offers_to_set_up_the_server_and_connect_without_a_terminal() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    update(&mut m, Msg::ServiceLoaded(ServiceState::NotRegistered), NOW);
+    with_agent(&mut m, crate::agents::ConnState::NotConnected);
+    let mut sim = drawn(&m);
+    sim.click("Set up the Nexus server").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ServiceDo(ServiceAction::SetUp)]
+    ));
+
+    running(&mut m);
+    update(
+        &mut m,
+        Msg::ServiceLoaded(ServiceState::Registered {
+            running: true,
+            up_to_date: true,
+        }),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    sim.click("Connect").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ConnectAgent(AgentId::ClaudeCode)]
+    ));
+    let mut sim = drawn(&m);
+    sim.click("Stop").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ServiceDo(ServiceAction::Stop)]
+    ));
+}
+
+#[test]
+fn a_busy_service_button_says_so_and_does_nothing() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    update(&mut m, Msg::ServiceLoaded(ServiceState::NotRegistered), NOW);
+    update(&mut m, Msg::ServiceDo(ServiceAction::SetUp), NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find("Working…").is_ok());
+    let _ = sim.click("Working…");
+    assert!(messages(sim).is_empty(), "a disabled button sends nothing");
+}
+
+#[test]
+fn an_agent_with_another_nexus_entry_asks_before_replacing_it() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    with_agent(
+        &mut m,
+        crate::agents::ConnState::Elsewhere {
+            what: "http://127.0.0.1:3939/mcp".to_string(),
+        },
+    );
+    let mut sim = drawn(&m);
+    sim.click("Replace…").unwrap();
+    let msgs = messages(sim);
+    assert!(matches!(
+        msgs.as_slice(),
+        [Msg::ConnectAgent(AgentId::ClaudeCode)]
+    ));
+    for msg in msgs {
+        update(&mut m, msg, NOW);
+    }
+    let mut sim = drawn(&m);
+    assert!(sim.find("Replace the nexus server in Claude Code?").is_ok());
+    sim.click("Replace it").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::ConfirmReplace]));
+    let mut sim = drawn(&m);
+    sim.click("Cancel").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CloseDialog]));
+}
+
+#[test]
+fn a_connected_agent_can_be_disconnected() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    with_agent(&mut m, crate::agents::ConnState::Connected);
+    let mut sim = drawn(&m);
+    assert!(sim.find("Connected").is_ok());
+    sim.click("Disconnect").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::DisconnectAgent(AgentId::ClaudeCode)]
+    ));
+}
+
+#[test]
+fn nothing_the_user_reads_tells_them_to_use_a_terminal() {
+    // The panel does these things itself now. Scan the text the user can read, not the
+    // comments around it.
+    for (name, source) in [
+        ("view.rs", include_str!("../ui/view.rs")),
+        ("model.rs", include_str!("../model.rs")),
+        ("backend.rs", include_str!("../backend.rs")),
+    ] {
+        for (n, line) in source.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let lower = line.to_lowercase();
+            if !lower.contains('"') {
+                continue;
+            }
+            // "nexus server" is fine; the command `nexus serve` is not.
+            let command = lower
+                .match_indices("nexus serve")
+                .any(|(at, found)| !lower[at + found.len()..].starts_with('r'));
+            assert!(
+                !lower.contains("terminal") && !command,
+                "{name}:{} mentions a terminal in text the user reads: {line}",
+                n + 1
+            );
+        }
+    }
 }

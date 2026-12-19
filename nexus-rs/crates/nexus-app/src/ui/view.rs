@@ -12,13 +12,14 @@ use iced::{Element, Font, Length};
 use nexus_core::accounts::Account;
 use nexus_core::policy::{Mode, Verdict};
 
-use crate::agents::AgentId;
+use crate::agents::{AgentId, CURSOR_NOTE, ConnState};
 use crate::model::{
     AddDialog, AddPhase, AuditFilter, Dialog, Flow, Model, Msg, Notice, NoticeKind, Screen,
-    ServiceInfo, SignInHow,
+    ServiceAction, ServiceInfo, SignInHow,
 };
 use crate::prefs::ThemePref;
 use crate::server::ServerStatus;
+use crate::service::ServiceState;
 use crate::ui::style::{self, Tone};
 use crate::viewmodel::{
     account_count_text, agent_rows, call_text, short_time, visible_activity, visible_services,
@@ -113,14 +114,10 @@ pub fn app(model: &Model, now: u64) -> El<'_> {
         Screen::Agents => agents(model),
         Screen::Settings => settings(model),
     };
-    let mut content = column![]
+    let content = column![body]
         .spacing(14)
         .width(Length::Fill)
         .height(Length::Fill);
-    if let Some(notice) = &model.notice {
-        content = content.push(banner(notice));
-    }
-    content = content.push(body);
     let main = container(content)
         .padding(24)
         .width(Length::Fill)
@@ -137,21 +134,41 @@ pub fn app(model: &Model, now: u64) -> El<'_> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::page);
-    match dialog(model, now) {
-        None => base.into(),
-        Some((card, dismiss)) => {
-            let backdrop = center(opaque(card))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(style::scrim);
-            let layer = mouse_area(backdrop);
-            let layer = match dismiss {
-                Some(msg) => layer.on_press(msg),
-                None => layer,
-            };
-            stack(vec![base.into(), opaque(layer)]).into()
-        }
+    let mut layers: Vec<El<'_>> = vec![base.into()];
+    if let Some((card, dismiss)) = dialog(model, now) {
+        let backdrop = center(opaque(card))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(style::scrim);
+        let layer = mouse_area(backdrop);
+        let layer = match dismiss {
+            Some(msg) => layer.on_press(msg),
+            None => layer,
+        };
+        layers.push(opaque(layer));
     }
+    // The notice floats over the bottom of the window, above everything. It takes no
+    // room, so the page never moves when one appears or goes away (it used to push the
+    // page down, and a click aimed at a button could land on the banner's space).
+    if let Some(notice) = &model.notice {
+        layers.push(toast(notice));
+    }
+    if layers.len() == 1 {
+        return layers.remove(0);
+    }
+    stack(layers).into()
+}
+
+/// The notice, as a bar along the bottom of the window. Only the bar itself catches the
+/// mouse; the rest of this layer lets clicks through to the page below.
+fn toast(notice: &Notice) -> El<'_> {
+    container(container(banner(notice)).max_width(760).width(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(18)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(Vertical::Bottom)
+        .into()
 }
 
 fn banner(notice: &Notice) -> El<'_> {
@@ -563,15 +580,12 @@ fn server_card(model: &Model) -> El<'_> {
     let (tone, label) = server_tone(&model.server);
     let detail = match &model.server {
         ServerStatus::Running { port, .. } => {
-            format!("Listening on 127.0.0.1:{port}. Agents reach Nexus even when this window is closed.")
+            format!(
+                "Listening on 127.0.0.1:{port}. Agents reach Nexus even when this window is closed."
+            )
         }
-        ServerStatus::Stopped { port, .. } => format!(
-            "Nothing answers on 127.0.0.1:{port}. Run `nexus serve` in a terminal to start it."
-        ),
-        ServerStatus::NotSetUp => {
-            "The server has never run on this computer. Run `nexus serve` in a terminal once to set it up."
-                .to_string()
-        }
+        ServerStatus::Stopped { port, .. } => format!("Nothing answers on 127.0.0.1:{port}."),
+        ServerStatus::NotSetUp => "The server has not run on this computer yet.".to_string(),
         ServerStatus::Unreadable(why) => why.clone(),
         ServerStatus::Unknown => "Looking…".to_string(),
     };
@@ -607,14 +621,82 @@ fn server_card(model: &Model) -> El<'_> {
             .align_y(Vertical::Center),
         );
     }
-    if !model.server.is_running() {
-        col = col.push(small_button("Copy `nexus serve`", Msg::CopyServeCommand));
-    }
+    col = col.push(service_controls(model));
     container(col)
         .padding(18)
         .width(Length::Fill)
         .style(style::card)
         .into()
+}
+
+/// What the login service is doing, and the buttons to change it.
+fn service_controls(model: &Model) -> El<'_> {
+    let busy = model.service_busy;
+    let button_for = |label: &'static str, action: ServiceAction, primary: bool| -> El<'_> {
+        let shown = if busy == Some(action) {
+            "Working…"
+        } else {
+            label
+        };
+        let msg = busy.is_none().then_some(Msg::ServiceDo(action));
+        if primary {
+            primary_button(shown, msg).into()
+        } else {
+            secondary_button(shown, msg).into()
+        }
+    };
+    match &model.service {
+        None => muted("Checking the login service…").into(),
+        Some(ServiceState::Unavailable(why)) => {
+            text(why).size(13).style(style::toned(Tone::Warn)).into()
+        }
+        Some(ServiceState::NotRegistered) => column![
+            muted(
+                "Not set to start when you log in. Nexus can set that up and start the server now."
+            ),
+            button_for("Set up the Nexus server", ServiceAction::SetUp, true),
+        ]
+        .spacing(8)
+        .into(),
+        Some(ServiceState::Registered {
+            running,
+            up_to_date,
+        }) => {
+            let mut col = column![muted(if *running {
+                "Starts when you log in, and is running now."
+            } else {
+                "Starts when you log in. It is stopped now."
+            })]
+            .spacing(8);
+            let mut buttons = row![].spacing(8);
+            buttons = buttons.push(if *running {
+                button_for("Stop", ServiceAction::Stop, false)
+            } else {
+                button_for("Start", ServiceAction::Start, true)
+            });
+            if !up_to_date {
+                col = col.push(
+                    text(
+                        "The login service was set up for a different copy of Nexus than this one.",
+                    )
+                    .size(13)
+                    .style(style::toned(Tone::Warn)),
+                );
+                buttons = buttons.push(button_for("Use this copy", ServiceAction::Update, false));
+            }
+            col.push(buttons).into()
+        }
+    }
+}
+
+fn connection_pill(state: &ConnState) -> El<'static> {
+    match state {
+        ConnState::Connected => pill_label("Connected", Tone::Good),
+        ConnState::NeedsUpdate => pill_label("Needs update", Tone::Warn),
+        ConnState::Elsewhere { .. } => pill_label("Points elsewhere", Tone::Warn),
+        ConnState::CannotEdit { .. } => pill_label("Can't edit", Tone::Bad),
+        ConnState::NotConnected | ConnState::Unknown => pill_label("Not connected", Tone::Neutral),
+    }
 }
 
 fn agents(model: &Model) -> El<'_> {
@@ -632,27 +714,78 @@ fn agents(model: &Model) -> El<'_> {
         } else {
             pill_label("Not found", Tone::Neutral)
         };
-        let mut card = column![
+        let id = agent.id;
+        let conn = &agent.connection;
+        let mut buttons = row![].spacing(8).align_y(Vertical::Center);
+        match &conn.state {
+            ConnState::Connected => {
+                buttons = buttons.push(small_button("Disconnect", Msg::DisconnectAgent(id)));
+            }
+            ConnState::NeedsUpdate => {
+                buttons = buttons
+                    .push(primary_button("Update", Some(Msg::ConnectAgent(id))))
+                    .push(small_button("Disconnect", Msg::DisconnectAgent(id)));
+            }
+            ConnState::Elsewhere { .. } => {
+                buttons = buttons.push(primary_button("Replace…", Some(Msg::ConnectAgent(id))));
+            }
+            ConnState::CannotEdit { .. } => {}
+            ConnState::NotConnected | ConnState::Unknown => {
+                buttons = buttons.push(primary_button("Connect", Some(Msg::ConnectAgent(id))));
+            }
+        }
+        buttons = buttons.push(if open {
+            small_button("Hide settings", Msg::ShowConnect(None))
+        } else {
+            small_button("Settings", Msg::ShowConnect(Some(id)))
+        });
+        let mut info = column![
             row![
-                column![
-                    row![text(agent.id.name()).size(16), status]
-                        .spacing(10)
-                        .align_y(Vertical::Center),
-                    text(agent.found).size(12).style(style::muted),
-                    text(call_text(&agent.summary)).size(13),
-                ]
-                .spacing(3)
-                .width(Length::Fill),
-                if open {
-                    small_button("Hide", Msg::ShowConnect(None))
-                } else {
-                    small_button("Connect", Msg::ShowConnect(Some(agent.id)))
-                },
+                text(id.name()).size(16),
+                status,
+                connection_pill(&conn.state)
             ]
-            .align_y(Vertical::Center)
-            .spacing(12),
+            .spacing(10)
+            .align_y(Vertical::Center),
+            text(agent.found).size(12).style(style::muted),
+            text(call_text(&agent.summary)).size(13),
         ]
-        .spacing(10);
+        .spacing(3)
+        .width(Length::Fill);
+        match &conn.state {
+            ConnState::Elsewhere { what } => {
+                info = info.push(
+                    text(format!(
+                        "A server named nexus is already set up here and points at {what}. That is probably the old Nexus."
+                    ))
+                    .size(12)
+                    .style(style::toned(Tone::Warn)),
+                );
+            }
+            ConnState::CannotEdit { why } => {
+                info = info.push(text(why.clone()).size(12).style(style::toned(Tone::Bad)));
+            }
+            _ => {}
+        }
+        if conn.project_entries > 0 {
+            info = info.push(
+                text(format!(
+                    "{} of its projects {} their own nexus entry, which overrides this one. Nexus does not edit project files.",
+                    conn.project_entries,
+                    if conn.project_entries == 1 { "has" } else { "have" },
+                ))
+                .size(12)
+                .style(style::toned(Tone::Warn)),
+            );
+        }
+        if !conn.file.is_empty() {
+            info = info.push(muted(format!("Settings file: {}", conn.file)));
+        }
+        if id == AgentId::Cursor {
+            info = info.push(text(CURSOR_NOTE).size(12).style(style::muted));
+        }
+        let mut card =
+            column![row![info, buttons].align_y(Vertical::Center).spacing(12),].spacing(10);
         if open {
             card = card.push(connect_panel(model, agent.id));
         }
@@ -680,7 +813,7 @@ fn agents(model: &Model) -> El<'_> {
 fn connect_panel(model: &Model, agent: AgentId) -> El<'_> {
     let Some(shown) = crate::model::shown_snippet(model, agent) else {
         return container(
-            text("Start the server first (see above); the settings need its address and token.")
+            text("Set up the server first (see above); the settings need its address and token.")
                 .size(14),
         )
         .padding(12)
@@ -688,7 +821,11 @@ fn connect_panel(model: &Model, agent: AgentId) -> El<'_> {
         .into();
     };
     let mut col = column![
-        text(format!("Add this to {}", shown.file)).size(13),
+        text(format!(
+            "The Connect button writes this into {}",
+            shown.file
+        ))
+        .size(13),
         container(text(shown.body).size(12).font(Font::MONOSPACE))
             .padding(12)
             .width(Length::Fill)
@@ -709,7 +846,7 @@ fn connect_panel(model: &Model, agent: AgentId) -> El<'_> {
         .align_y(Vertical::Center),
     )
     .push(
-        text("Nexus does not edit your agent's files yet. Paste this in yourself.")
+        text("Use this if Connect cannot edit the file (for example, it has comments in it).")
             .size(12)
             .style(style::muted),
     )
@@ -765,6 +902,26 @@ fn settings(model: &Model) -> El<'_> {
         .style(style::card),
         container(
             column![
+                text("Login service").size(16),
+                text("The Nexus server runs as a login service, so agents work with this window closed.")
+                    .size(13)
+                    .style(style::muted),
+                service_controls(model),
+                match &model.service {
+                    Some(ServiceState::Registered { .. }) => Element::from(secondary_button(
+                        "Remove from login",
+                        model.service_busy.is_none().then_some(Msg::ServiceDo(ServiceAction::Remove)),
+                    )),
+                    _ => Element::from(Space::new()),
+                },
+            ]
+            .spacing(8)
+        )
+        .padding(18)
+        .width(Length::Fill)
+        .style(style::card),
+        container(
+            column![
                 text("Reset").size(16),
                 text("Remove every account, its saved sign-in and the activity log, and start over.")
                     .size(13)
@@ -795,21 +952,17 @@ fn first_run(model: &Model) -> El<'_> {
             .spacing(8)
             .align_y(Vertical::Center),
         text(
-            "Agents talk to a small server on this computer. If it is not running, run `nexus serve` in a terminal."
+            "Agents talk to a small server on this computer. Nexus can start it now and every time you log in, so agents keep working when this window is closed."
         )
         .size(13)
         .style(style::muted),
-        if model.server.is_running() {
-            Element::from(Space::new())
-        } else {
-            small_button("Copy `nexus serve`", Msg::CopyServeCommand).into()
-        },
+        service_controls(model),
     ]
     .spacing(8);
 
     let mut agents = column![
         text("2. Your agents").size(16),
-        text("Tick the ones you use. Nexus does not edit their settings yet: open Agents afterwards and copy the settings for each.")
+        text("Tick the ones you use. When you finish, Nexus adds itself to their settings (a backup of each file is kept). You can connect or disconnect any of them later in Agents.")
             .size(13)
             .style(style::muted),
     ]
@@ -923,6 +1076,9 @@ fn dialog(model: &Model, now: u64) -> Option<(El<'_>, Option<Msg>)> {
             Some(Msg::CloseDialog),
         )),
         Dialog::ConfirmReset => Some((confirm_reset(model), Some(Msg::CloseDialog))),
+        Dialog::ConfirmReplace { agent, what, file } => {
+            Some((confirm_replace(*agent, what, file), Some(Msg::CloseDialog)))
+        }
     }
 }
 
@@ -1083,6 +1239,31 @@ fn confirm_remove<'a>(service_name: &'a str, _service: &'a str, label: &'a str) 
                     .padding([8, 14])
                     .on_press(Msg::ConfirmRemove)
                     .style(style::danger_solid),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10),
+    )
+}
+
+fn confirm_replace<'a>(agent: AgentId, what: &'a str, file: &'a str) -> El<'a> {
+    dialog_card(
+        column![
+            text(format!("Replace the nexus server in {}?", agent.name())).size(20),
+            text(format!(
+                "{}'s settings already have a server named nexus that points at {what}. That is probably the old Nexus.",
+                agent.name()
+            ))
+            .size(14),
+            text(format!(
+                "Nexus saves a copy of {file} next to it, then replaces only that one entry. Nothing else in the file changes."
+            ))
+            .size(13)
+            .style(style::muted),
+            row![
+                Space::new().width(Length::Fill),
+                secondary_button("Cancel", Some(Msg::CloseDialog)),
+                primary_button("Replace it", Some(Msg::ConfirmReplace)),
             ]
             .spacing(8),
         ]

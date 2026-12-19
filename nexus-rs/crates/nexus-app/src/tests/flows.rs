@@ -12,9 +12,11 @@ use nexus_core::secrets::{MemorySecretStore, Secret, SecretError, SecretStore, s
 use crate::agents::{AgentEnv, AgentId, call_summary, detect};
 use crate::backend::{Backend, LinkOpener, SystemOpener};
 use crate::fake::Outcome;
+use crate::hidden::Hidden;
 use crate::model::*;
 use crate::prefs::{self, Prefs, ThemePref};
 use crate::server::{self, ServerStatus};
+use crate::service::ServiceState;
 use crate::tests::harness::Harness;
 use crate::viewmodel::visible_activity;
 
@@ -632,4 +634,199 @@ async fn the_services_come_from_the_real_catalog() {
     assert!(services.iter().all(|s| s.how != SignInHow::None));
     // Accounts the server would also see:
     let _ = AccountStore::open(&h.paths).unwrap();
+}
+
+/// A pretend running server: the address and token the real one would have written.
+fn pretend_server(h: &mut Harness) -> String {
+    let token = "ab".repeat(32);
+    std::fs::create_dir_all(h.paths.dir()).unwrap();
+    std::fs::write(
+        h.paths.dir().join("local-server.json"),
+        format!(r#"{{"version":1,"port":23456,"token":"{token}"}}"#),
+    )
+    .unwrap();
+    h.send(Msg::ServerLoaded(ServerStatus::Running {
+        port: 23456,
+        token: Hidden::new(token.clone()),
+    }));
+    token
+}
+
+fn claude_file(h: &Harness) -> std::path::PathBuf {
+    crate::connect::config_file(AgentId::ClaudeCode, &h.backend_env()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connecting_an_agent_replaces_the_old_entry_after_asking_and_keeps_a_backup() {
+    let mut h = Harness::new();
+    let token = pretend_server(&mut h);
+    let file = claude_file(&h);
+    std::fs::write(
+        &file,
+        r#"{
+  "theme": "dark",
+  "mcpServers": {
+    "nexus": { "type": "http", "url": "http://127.0.0.1:3939/mcp" },
+    "other": { "command": "other-server" }
+  }
+}
+"#,
+    )
+    .unwrap();
+    h.send(Msg::Navigate(Screen::Agents));
+    h.until("the agents to load", |m| {
+        m.agents
+            .iter()
+            .any(|a| a.id == AgentId::ClaudeCode && a.connection.file.ends_with(".claude.json"))
+    })
+    .await;
+    let seen = h
+        .model
+        .agents
+        .iter()
+        .find(|a| a.id == AgentId::ClaudeCode)
+        .unwrap();
+    assert!(
+        matches!(&seen.connection.state, crate::agents::ConnState::Elsewhere { what } if what.contains("3939")),
+        "{:?}",
+        seen.connection.state
+    );
+
+    // Connect asks first; nothing is written yet.
+    let before = std::fs::read_to_string(&file).unwrap();
+    h.send(Msg::ConnectAgent(AgentId::ClaudeCode));
+    assert!(matches!(
+        h.model.dialog,
+        Some(Dialog::ConfirmReplace { .. })
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    h.send(Msg::ConfirmReplace);
+    h.until("the notice", |m| m.notice.is_some()).await;
+    h.settle().await;
+    let notice = h.model.notice.clone().unwrap();
+    assert_eq!(notice.kind, NoticeKind::Info, "{}", notice.text);
+    assert!(
+        !notice.text.contains(&token),
+        "the notice never has the token"
+    );
+
+    let after: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(after["theme"], "dark");
+    assert_eq!(after["mcpServers"]["other"]["command"], "other-server");
+    assert_eq!(
+        after["mcpServers"]["nexus"]["url"],
+        "http://127.0.0.1:23456/mcp"
+    );
+    assert_eq!(
+        after["mcpServers"]["nexus"]["headers"]["Authorization"],
+        format!("Bearer {token}")
+    );
+    let backups: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains("nexus-backup"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read_to_string(backups[0].path()).unwrap(), before);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600, "a file holding the token is private");
+        assert_eq!(mode(&backups[0].path()), 0o600);
+    }
+    assert!(h.model.agents.iter().any(|a| a.id == AgentId::ClaudeCode
+        && a.connection.state == crate::agents::ConnState::Connected));
+
+    // Disconnecting removes only the nexus entry.
+    h.send(Msg::DisconnectAgent(AgentId::ClaudeCode));
+    h.until("the notice to say disconnected", |m| {
+        m.notice
+            .as_ref()
+            .is_some_and(|n| n.text.contains("Disconnected"))
+    })
+    .await;
+    let gone: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(gone["mcpServers"].get("nexus").is_none());
+    assert_eq!(gone["mcpServers"]["other"]["command"], "other-server");
+    assert_eq!(gone["theme"], "dark");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connecting_with_no_server_writes_nothing_and_says_why() {
+    let mut h = Harness::new();
+    let file = claude_file(&h);
+    h.send(Msg::ConnectAgent(AgentId::ClaudeCode));
+    let notice = h.model.notice.clone().unwrap();
+    assert_eq!(notice.kind, NoticeKind::Error);
+    assert!(!notice.text.to_lowercase().contains("terminal"));
+    assert!(!file.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_run_connects_the_ticked_agents_and_leaves_the_rest() {
+    let mut h = Harness::new();
+    pretend_server(&mut h);
+    h.send(Msg::FirstRunToggleAgent(AgentId::Codex));
+    h.send(Msg::FirstRunFinish);
+    h.until("the notice", |m| m.notice.is_some()).await;
+    let codex = crate::connect::config_file(AgentId::Codex, &h.backend_env()).unwrap();
+    let text = std::fs::read_to_string(&codex).unwrap();
+    assert!(text.contains("[mcp_servers.nexus]"), "{text}");
+    assert!(
+        !claude_file(&h).exists(),
+        "an agent that was not ticked is left alone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_login_service_buttons_go_through_the_fake_service() {
+    let mut h = Harness::new();
+    h.send(Msg::Navigate(Screen::Agents));
+    h.until("the service state", |m| m.service.is_some()).await;
+    assert_eq!(h.model.service, Some(ServiceState::NotRegistered));
+
+    h.send(Msg::ServiceDo(ServiceAction::SetUp));
+    assert_eq!(h.model.service_busy, Some(ServiceAction::SetUp));
+    // A second click while one is running does nothing.
+    h.send(Msg::ServiceDo(ServiceAction::Stop));
+    h.until("the service to finish", |m| m.service_busy.is_none())
+        .await;
+    assert_eq!(h.service.calls(), vec!["register(true)".to_string()]);
+    assert!(matches!(
+        h.model.service,
+        Some(ServiceState::Registered { running: true, .. })
+    ));
+
+    h.send(Msg::ServiceDo(ServiceAction::Stop));
+    h.until("stopped", |m| {
+        matches!(
+            m.service,
+            Some(ServiceState::Registered { running: false, .. })
+        )
+    })
+    .await;
+    h.send(Msg::ServiceDo(ServiceAction::Remove));
+    h.until("removed", |m| {
+        m.service == Some(ServiceState::NotRegistered)
+    })
+    .await;
+    assert_eq!(
+        h.service.calls(),
+        vec!["register(true)", "stop", "unregister"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_service_action_shows_the_reason_and_frees_the_button() {
+    let mut h = Harness::new();
+    h.service.fail_next("systemd said no");
+    h.send(Msg::ServiceDo(ServiceAction::SetUp));
+    h.until("the failure", |m| m.service_busy.is_none()).await;
+    let notice = h.model.notice.clone().unwrap();
+    assert_eq!(notice.kind, NoticeKind::Error);
+    assert!(notice.text.contains("systemd said no"));
 }

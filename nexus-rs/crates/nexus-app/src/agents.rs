@@ -141,6 +141,47 @@ pub struct DetectedAgent {
     pub installed: bool,
     /// What was found, in words: "claude on PATH", "~/.codex exists", or "not found".
     pub found: String,
+    /// Whether Nexus is in this agent's settings. Filled in by the backend; [`detect`]
+    /// leaves it [`Connection::unknown`].
+    pub connection: Connection,
+}
+
+/// Where this agent's settings stand. Holds no token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    /// The settings file Nexus would edit, as text ("" when there is no home folder).
+    pub file: String,
+    pub state: ConnState,
+    /// Projects with their own `nexus` entry (Claude Code), which override the global one.
+    pub project_entries: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnState {
+    /// Not looked at yet, or the server has no address to compare with.
+    Unknown,
+    NotConnected,
+    Connected,
+    /// Nexus is there but the token or settings are out of date.
+    NeedsUpdate,
+    /// A server named `nexus` that points somewhere else (`what` is its address).
+    Elsewhere {
+        what: String,
+    },
+    /// The file cannot be edited by Nexus; the text says why.
+    CannotEdit {
+        why: String,
+    },
+}
+
+impl Connection {
+    pub fn unknown() -> Connection {
+        Connection {
+            file: String::new(),
+            state: ConnState::Unknown,
+            project_entries: 0,
+        }
+    }
 }
 
 /// Where to look. Injected so a test can use a temporary home folder and `PATH`.
@@ -226,6 +267,7 @@ pub fn detect(env: &AgentEnv) -> Vec<DetectedAgent> {
                 id,
                 installed: found.is_some(),
                 found: found.unwrap_or_else(|| "not found on this computer".to_string()),
+                connection: Connection::unknown(),
             }
         })
         .collect()

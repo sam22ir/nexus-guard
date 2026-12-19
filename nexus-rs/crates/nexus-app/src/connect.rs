@@ -569,7 +569,7 @@ fn bearer(target: Target<'_>) -> String {
 }
 
 /// The entry's address, whichever key holds it (Gemini has `httpUrl` and `url`).
-fn entry_url<'a>(agent: AgentId, entry: &'a Map<String, Value>) -> Option<&'a str> {
+fn entry_url(agent: AgentId, entry: &Map<String, Value>) -> Option<&str> {
     entry
         .get(agent.url_key())
         .or_else(|| entry.get("url"))
