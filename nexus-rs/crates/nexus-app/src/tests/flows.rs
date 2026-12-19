@@ -573,6 +573,7 @@ fn agents_are_found_by_program_or_by_their_folder() {
         home: Some(home.clone()),
         path_dirs: vec![bin],
         app_dirs: vec![apps],
+        ..AgentEnv::default()
     });
     let get = |id| found.iter().find(|a| a.id == id).unwrap();
     assert!(get(AgentId::ClaudeCode).installed);

@@ -394,3 +394,133 @@ pub fn seed_demo_data(
     atomic_write(&paths.audit(), body.as_bytes()).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+// ---- login service ---------------------------------------------------------------------
+
+use crate::service::{CommandResult, CommandRunner, ServiceControl, ServiceState};
+
+/// A command runner that runs nothing: it records every call and answers from a script.
+/// An answer is picked by the first rule whose text is contained in `program args...`;
+/// with no matching rule the command succeeds with no output.
+#[derive(Default)]
+pub struct FakeRunner {
+    calls: Mutex<Vec<String>>,
+    rules: Mutex<Vec<(String, CommandResult)>>,
+}
+
+impl FakeRunner {
+    pub fn new() -> FakeRunner {
+        FakeRunner::default()
+    }
+
+    /// Answer commands whose text contains `pattern` with `result`.
+    pub fn when(&self, pattern: &str, result: CommandResult) {
+        self.rules
+            .lock()
+            .unwrap()
+            .push((pattern.to_string(), result));
+    }
+
+    /// Every command run so far, as `program arg arg`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl CommandRunner for std::sync::Arc<FakeRunner> {
+    fn run(&self, program: &str, args: &[String]) -> CommandResult {
+        let line = std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.calls.lock().unwrap().push(line.clone());
+        self.rules
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(pattern, _)| line.contains(pattern))
+            .map(|(_, result)| result.clone())
+            .unwrap_or(CommandResult {
+                ok: true,
+                ..CommandResult::default()
+            })
+    }
+}
+
+/// A login service that is only a few flags. For the panel's tests and `--demo`.
+pub struct FakeServiceControl {
+    state: Mutex<ServiceState>,
+    calls: Mutex<Vec<String>>,
+    fail_with: Mutex<Option<String>>,
+}
+
+impl FakeServiceControl {
+    pub fn new(state: ServiceState) -> FakeServiceControl {
+        FakeServiceControl {
+            state: Mutex::new(state),
+            calls: Mutex::new(Vec::new()),
+            fail_with: Mutex::new(None),
+        }
+    }
+
+    /// Every call so far: `register(start)`, `start`, `stop`, `unregister`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The next register/start/stop/unregister fails with this text.
+    pub fn fail_next(&self, message: &str) {
+        *self.fail_with.lock().unwrap() = Some(message.to_string());
+    }
+
+    pub fn set_state(&self, state: ServiceState) {
+        *self.state.lock().unwrap() = state;
+    }
+
+    fn record(&self, call: &str) -> Result<(), String> {
+        self.calls.lock().unwrap().push(call.to_string());
+        match self.fail_with.lock().unwrap().take() {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
+    }
+}
+
+impl ServiceControl for FakeServiceControl {
+    fn state(&self) -> ServiceState {
+        self.state.lock().unwrap().clone()
+    }
+
+    fn register(&self, start: bool) -> Result<(), String> {
+        self.record(&format!("register({start})"))?;
+        *self.state.lock().unwrap() = ServiceState::Registered {
+            running: start,
+            up_to_date: true,
+        };
+        Ok(())
+    }
+
+    fn start(&self) -> Result<(), String> {
+        self.record("start")?;
+        let mut state = self.state.lock().unwrap();
+        if let ServiceState::Registered { running, .. } = &mut *state {
+            *running = true;
+        }
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        self.record("stop")?;
+        let mut state = self.state.lock().unwrap();
+        if let ServiceState::Registered { running, .. } = &mut *state {
+            *running = false;
+        }
+        Ok(())
+    }
+
+    fn unregister(&self) -> Result<(), String> {
+        self.record("unregister")?;
+        *self.state.lock().unwrap() = ServiceState::NotRegistered;
+        Ok(())
+    }
+}

@@ -1,8 +1,8 @@
 //! The five coding agents Nexus knows: whether each looks installed, which audit-log names
 //! count as that agent, and the exact configuration to connect it.
 //!
-//! Nothing here writes an agent's config: writing it, and registering the login service, is
-//! the next milestone. The snippets are for the user to copy.
+//! Nothing here writes an agent's config: [`crate::connect`] does that. The snippets are the
+//! same text, for the user to copy when Nexus cannot edit the file itself.
 
 use std::path::{Path, PathBuf};
 
@@ -73,9 +73,16 @@ impl AgentId {
     }
 
     /// Lowercase fragments of the name an agent sends at `initialize` (`clientInfo.name`,
-    /// which is what the audit log's `agent` field holds). UNVERIFIED: no real agent has
-    /// been run against `nexus serve` yet, so these are the names the agents are expected to
-    /// send, matched loosely.
+    /// which is what the audit log's `agent` field holds), matched loosely.
+    ///
+    /// Evidence (2026-12-19). Gemini CLI: the literal `gemini-cli-mcp-client` in its
+    /// `packages/core/src/tools/mcp-client.ts` (read from the repository). OpenCode:
+    /// `opencode`, from third-party write-ups of `packages/opencode/src/mcp/index.ts`; the
+    /// repository file itself could not be fetched. Claude Code, Codex and Cursor: no
+    /// primary source (Claude Code and Cursor are closed source, Codex's client-info name
+    /// was not found), so those three fragments are GUESSES from the product names. Nothing
+    /// was checked against a real agent talking to `nexus serve`; the first real call shows
+    /// in Activity under whatever name it sends.
     fn audit_fragments(self) -> &'static [&'static str] {
         match self {
             AgentId::ClaudeCode => &["claude"],
@@ -83,6 +90,42 @@ impl AgentId {
             AgentId::OpenCode => &["opencode"],
             AgentId::Cursor => &["cursor"],
             AgentId::GeminiCli => &["gemini"],
+        }
+    }
+
+    /// The keys, outermost first, of the object in this agent's JSON settings that holds
+    /// the MCP servers by name. Empty for Codex, whose file is TOML.
+    pub fn json_servers_path(self) -> &'static [&'static str] {
+        match self {
+            AgentId::ClaudeCode | AgentId::Cursor | AgentId::GeminiCli => &["mcpServers"],
+            // The layout of OpenCode's current docs, and of the repository's own
+            // `opencode.json`. Older versions put the name directly under `mcp`.
+            AgentId::OpenCode => &["mcp", "servers"],
+            AgentId::Codex => &[],
+        }
+    }
+
+    /// The key inside a server entry that holds its address.
+    pub fn url_key(self) -> &'static str {
+        match self {
+            AgentId::GeminiCli => "httpUrl",
+            _ => "url",
+        }
+    }
+
+    /// The JSON entry for the `nexus` server: what is written to the file, and (wrapped in
+    /// the keys above it) what the snippet shows. `bearer` is `Bearer <token>`.
+    /// Not meaningful for Codex, which is TOML.
+    pub fn json_entry(self, url: &str, bearer: &str) -> serde_json::Value {
+        let headers = json!({ "Authorization": bearer });
+        match self {
+            AgentId::ClaudeCode => json!({ "type": "http", "url": url, "headers": headers }),
+            AgentId::OpenCode => {
+                json!({ "type": "remote", "url": url, "oauth": false, "headers": headers })
+            }
+            AgentId::Cursor => json!({ "url": url, "headers": headers }),
+            AgentId::GeminiCli => json!({ "httpUrl": url, "headers": headers }),
+            AgentId::Codex => json!({ "url": url, "http_headers": headers }),
         }
     }
 
@@ -107,6 +150,14 @@ pub struct AgentEnv {
     pub path_dirs: Vec<PathBuf>,
     /// Folders that hold desktop apps: `/Applications`, `%LOCALAPPDATA%\Programs`.
     pub app_dirs: Vec<PathBuf>,
+    /// `CLAUDE_CONFIG_DIR`, which moves Claude Code's `.claude.json`. Honoured only when the
+    /// panel itself was started with it set; whether Claude Code reads its user-level MCP
+    /// servers from there is from memory, not from a doc.
+    pub claude_config_dir: Option<PathBuf>,
+    /// `CODEX_HOME`, which moves Codex's `config.toml` (not found in Codex's docs).
+    pub codex_home: Option<PathBuf>,
+    /// `XDG_CONFIG_HOME` (absolute values only), which moves OpenCode's folder.
+    pub xdg_config_home: Option<PathBuf>,
 }
 
 impl AgentEnv {
@@ -120,10 +171,14 @@ impl AgentEnv {
         if let Some(local) = var("LOCALAPPDATA") {
             app_dirs.push(local.join("Programs"));
         }
+        let absolute = |name: &str| var(name).filter(|p| p.is_absolute());
         AgentEnv {
             home,
             path_dirs,
             app_dirs,
+            claude_config_dir: absolute("CLAUDE_CONFIG_DIR"),
+            codex_home: absolute("CODEX_HOME"),
+            xdg_config_home: absolute("XDG_CONFIG_HOME"),
         }
     }
 }
@@ -212,14 +267,18 @@ pub fn snippet(agent: AgentId, url: &str, token: &str) -> Snippet {
     let pretty = |value: serde_json::Value| {
         serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
     };
+    // The same entry the writer puts in the file, wrapped in the keys above it.
+    let nested = |value: serde_json::Value, agent: AgentId| {
+        let mut wrapped = json!({ "nexus": value });
+        for key in agent.json_servers_path().iter().rev() {
+            wrapped = json!({ *key: wrapped });
+        }
+        wrapped
+    };
     match agent {
         AgentId::ClaudeCode => Snippet {
             file: "~/.claude.json (add to the top-level \"mcpServers\")",
-            body: pretty(json!({
-                "mcpServers": { "nexus": {
-                    "type": "http", "url": url, "headers": { "Authorization": bearer }
-                }}
-            })),
+            body: pretty(nested(agent.json_entry(url, &bearer), agent)),
             note: Some("Merge this into the file; do not replace it."),
         },
         AgentId::Codex => Snippet {
@@ -233,30 +292,27 @@ pub fn snippet(agent: AgentId, url: &str, token: &str) -> Snippet {
         },
         AgentId::OpenCode => Snippet {
             file: "~/.config/opencode/opencode.json",
-            body: pretty(json!({
-                "mcp": { "servers": { "nexus": {
-                    "type": "remote", "url": url, "oauth": false,
-                    "headers": { "Authorization": bearer }
-                }}}
-            })),
-            note: Some("\"oauth\": false is needed, or OpenCode tries to sign in to Nexus."),
+            body: pretty(nested(agent.json_entry(url, &bearer), agent)),
+            note: Some(
+                "\"oauth\": false is needed, or OpenCode tries to sign in to Nexus. This is the layout of OpenCode's current docs (`mcp.servers`); older versions put the name directly under `mcp`.",
+            ),
         },
         AgentId::Cursor => Snippet {
             file: "~/.cursor/mcp.json",
-            body: pretty(json!({
-                "mcpServers": { "nexus": { "url": url, "headers": { "Authorization": bearer } } }
-            })),
-            note: Some("Cursor's header support is not confirmed yet."),
+            body: pretty(nested(agent.json_entry(url, &bearer), agent)),
+            note: Some(CURSOR_NOTE),
         },
         AgentId::GeminiCli => Snippet {
             file: "~/.gemini/settings.json",
-            body: pretty(json!({
-                "mcpServers": { "nexus": { "httpUrl": url, "headers": { "Authorization": bearer } } }
-            })),
+            body: pretty(nested(agent.json_entry(url, &bearer), agent)),
             note: None,
         },
     }
 }
+
+/// Shown wherever Cursor is offered: the header config is from search snippets of Cursor's
+/// docs and forum reports, not a page that could be read in full.
+pub const CURSOR_NOTE: &str = "Cursor's support for a custom header is not confirmed: its docs could not be read in full and forum posts report headers being dropped. If Cursor does not show Nexus's tools, this is why.";
 
 fn toml_string(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
