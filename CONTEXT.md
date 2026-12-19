@@ -1,155 +1,77 @@
 # Nexus Guard
 
-Source of truth: Notion “Nexus — Product & Technical Strategy” (last restructured 2026-09-29). The paper is the single source of truth; where this file differs, the paper wins.
 One-line pitch: Connect your agents once. Link your services once.
 
-Nexus is a personal, project-aware infrastructure control plane for a solo developer
-running multiple AI coding agents at the same time. It resolves the active
-project and environment, finds the account and resource bound to them, and
-forwards the call with that account's credentials. Anything unresolved or
-unregistered is refused before any provider call. Agents never hold keys.
+Nexus is a local bucket of services, each with one or more signed-in accounts. A coding agent connects to Nexus once and names the service and the account on every call. Nexus uses that account's credentials, applies the rules below and writes the decision to a log. The agent never holds a key. You do not sign out and back in to switch accounts.
 
-Canonical chain:
-
-```text
-Agent → Session → Project → Environment → Service → Account → Resource → Capability
-```
-
-`Supabase + Project A ≠ Supabase + Project B`.
-`Supabase + Production ≠ Supabase + Development`.
+This file is the vocabulary and the standing rules. How it is built is in `docs/v1-rust-plan.md`; why each choice was made is in `docs/DECISIONS.md`; threats are in `SECURITY.md`.
 
 ## Language
 
-**Workspace**:
-A local project folder where an agent is working.
-_Avoid_: Account, connection
-
-**Nexus Project**:
-The named project that owns workspaces and resources, such as Koupa, Marché, Nabdh, or Green Algeria.
-_Avoid_: Account, repository
-
-**Environment**:
-Development or production (or similar) within one Nexus Project. Same service name never implies same resource across environments.
-_Avoid_: Account
-
-**Agent Session**:
-One agent working on one workspace at a particular time, with server-held short-lived session context. Session context is re-validated on every request; workspace/repo/branch changes trigger re-resolution, not blind trust.
-_Avoid_: User, account
-
 **Service**:
-A provider used by a project, such as Supabase. The MVP catalog is about 50
-services in three tiers: Native (Supabase, GitHub), Curated (the rest, via
-generic MCP forwarding), Self-added (developer-added, unverified).
-A service name alone never identifies a target — only account+resource does.
-_Avoid_: Resource, Account (as synonyms)
+A provider Nexus can talk to, such as Supabase or GitHub. Two are native (Supabase and GitHub, with fixed read lists); 24 are remote services in the bundled catalog (`nexus-rs/crates/nexus-core/data/services.json`); a person may add one by name and https address (not yet in the app).
+_Avoid_: Account, resource
 
 **Account**:
-The provider-side identity that holds resources, such as a Supabase
-organization or personal account. Each project links to one
-account+resource per service, never a bare provider. Account scoping
-bounds the blast radius: a compromised or mis-targeted credential affects
-only that account's resources.
-_Avoid_: Nexus Project, Environment
+One signed-in identity at a service, such as a personal GitHub login or a work Supabase organization. It has a label that is unique within its service, a random stable id, and a mode. Its credentials are in the keychain under `account:<service>:<account_id>`. Several accounts of one service can exist at once.
+_Avoid_: Connection, binding, project
 
-**Service vs Binding**:
-Service is the provider name; a Binding is the resolved
-account+resource for one project+environment+service. Routing picks the
-binding. Post-MVP, Guard would decide on the resolved operation, never on a
-bare service name.
-_Avoid_: Using “service” to mean a concrete target
+**Label**:
+The name a person gives an account. The agent picks the account by label. Renaming a label never moves the keychain entry, because the key uses the id.
 
-**Resource**:
-The concrete project-scoped instance behind a service name, e.g. `koupa-production`. Stored without secrets in the Connection Registry.
-_Avoid_: Credential, login
+**Mode**:
+`read-only` (the default) or `safe-writes`, per account. Set only in the control panel and stored in the config folder; nothing an agent sends can change it. Anything unclear means `read-only`.
 
-**Capability**:
-Permission to invoke one specific operation through Nexus under one session — not a standing provider connection. Nexus stays in the execution path; revocation is enforced by pass-through.
-_Avoid_: Standing connection, raw secret handoff
+**Agent**:
+A coding agent that connects to the local Nexus server: Claude Code, Codex, OpenCode, Cursor or Gemini CLI. It is a same-user process with shell access, and it is the adversary the rules are written against.
 
-**Connection Registry**:
-Project-to-service mappings with no raw secrets. `.nexus/project.json` is the authoritative secret-free config.
-_Avoid_: Secret store
+**Decision**:
+`allow` or `block`, with a reason an agent can relay. There is no third state: nothing could resolve an approval, so there is none.
 
-**Provider Adapter**:
-One per provider (Supabase first), normalizing auth/resources/operations behind a common interface with `read_only=true` and `project_ref` scoping where supported.
-_Avoid_: Direct provider credential
+**Tool kind**:
+Read, write, destructive or unlabelled. For a remote service it comes from the service's own tool annotations (`readOnlyHint`, `destructiveHint`) in its current tool list. No annotation means destructive. Native services use fixed read allowlists instead.
 
-**Guard (post-MVP)**:
-Out of the MVP (decided 2026-09-28); a possible future paid feature (paper §14).
-Routing already makes cross-project access impossible; Guard would cover
-“right project, wrong move” with allow / warn / require approval / block over
-one central table of adapter-normalized operations. Until it exists, Curated
-and Self-added services stay fail-closed, and native adapters keep their
-read allowlists. A block would deny one operation; it is not a disconnect.
-_Avoid_: Global protection, silent allow, block-means-disconnect,
-policy-engine-in-MVP
+**Local server** (`nexus serve`):
+The MCP server on 127.0.0.1, on a random port chosen at first run, behind a random bearer token. Port and token are in `local-server.json` in the config folder.
 
-## What Nexus is not (per paper)
+**Login service**:
+The operating system's way of starting `nexus serve` at login (systemd user unit, launchd agent, Windows scheduled task), so agents keep working when the control panel is closed. It runs the same binary as the panel.
 
-- Not a vault / secrets manager.
-- Not an enterprise-governance / compliance platform.
-- Not a filesystem sandbox; boundary is infrastructure access.
-- Not (in the MVP) a policy engine — Guard is post-MVP (paper §14).
+**Control panel**:
+The iced window you get by running `nexus` with no arguments: Services, Activity, Agents, Settings and a first-run guide.
 
-**Activity Log**:
-Simple local record of session, project, resource, operation, and outcome. Feeds Home and each project's Activity view. Never raw credentials.
-_Avoid_: Audit Log, verbose credential log
+**Activity log** (`audit.jsonl`):
+One line per decision: `ts`, `agent`, `service`, `account`, `operation`, `decision`, `reason`, and `check` when the line records a "may I?" question that ran nothing. It never holds a token, a secret or the call's arguments. The line for an allowed call is written before the provider is called.
 
-**Project Context Resolution** (most to least authoritative):
-Explicit `.nexus/project.json`, previously verified mappings, Git/repo identity, auto-discovery, agent-stated intent (never sufficient for ownership). Conflicts surface and ask; never silently guess.
-_Avoid_: Active account
+**Config folder**:
+`~/.config/nexus-guard/v1` on Linux, `~/Library/Application Support/nexus-guard/v1` on macOS, `%APPDATA%\nexus-guard\v1` on Windows, or `NEXUS_CONFIG_DIR` as given. Holds `accounts.json`, `modes.json`, `audit.jsonl`, `local-server.json`, `app-settings.json`, `added-services.json` (reserved; nothing reads it yet) and, on macOS, `serve.log`. No secret is stored here.
 
-**Unmanaged Action**:
-An action that does not go through Nexus, so Nexus cannot promise that it saw or stopped it. Direct provider CLI/MCP/browser use is unmanaged, not protected.
-_Avoid_: Protected action
+**Unmanaged action**:
+Anything that does not go through Nexus, such as an agent running a provider's own CLI. Nexus cannot promise it saw or stopped it.
 
-## Locked decisions (from Notion §8)
+## What Nexus is not
 
-- Only the developer can change bindings or permissions; agents cannot grant themselves access, disable Guard (once it exists), or edit permissions.
-- Agents may propose mapping changes; developer must approve.
-- Branch, workspace, and external `.nexus/project.json` edits require developer confirmation.
-- Fail-open must be explicit per environment, never implicit.
-- Rollback belongs to the provider, not Nexus.
-- Nexus does not sandbox the filesystem; boundary is infrastructure access.
-- Discovering a project does not create it; developer registers explicitly.
-- Routing resolves which account+resource a request targets. Guard (post-MVP)
-  would decide whether the resolved operation may run.
-- Agents call through Nexus; Nexus forwards with the bound account's
-  credentials. Agents never hold provider keys.
-- No agent MCP config file is modified without a confirm/dismiss step showing
-  a diff, with a backup kept before any write.
-- No tab scrolls the whole page; only a specific region may scroll (2026-09-28).
-- MVP catalog is about 50 services (2026-09-29); the final list is pending review.
-- The topology view is MVP: drag-to-link, but every link or unlink needs an
-  explicit confirm, and the canvas never writes directly (2026-09-29).
-- Fixed-column topology: agents left, projects middle, service accounts right.
-- Single HTTP transport is locked: one persistent local Nexus serves all
-  agent sessions over `http://localhost:<port>/mcp` (`NEXUS_HTTP_PORT`,
-  default 3939), with the workspace pinned per request — not one stdio
-  process per project folder.
+- Not a vault or secrets manager: credentials sit in the OS keychain, which protects against other users and stolen disks, not against a hostile process of the same user on Linux and Windows.
+- Not an enterprise governance or compliance platform.
+- Not a sandbox: it does not stop an agent from reading files, running commands or calling providers directly.
+- Not a project router. v1 has no projects, workspaces or environments: the agent chooses the account on each call.
 
-## Visual identity (paper §11, decided 2026-09-29; supersedes dark-only)
+## Standing rules
 
-- Two themes, dark and light, following the system setting by default with a
-  manual toggle in Settings. Same component style in both: flat rounded cards,
-  small uppercase section labels, system type, color used sparingly. The
-  warm-light (2026-09-27) and amber/obsidian themes are retired.
-- Dark (Codex-aligned, locked 2026-09-27): canvas `#1A1A1A`, sidebar `#242424`,
-  cards `#212121`, raised `#262626`, hairline borders `#333333` / soft
-  `#2B2B2B`, text `#F5F5F5` / `#A3A3A3` / faint `#737373`, primary action white
-  `#F5F5F5` with black text.
-- Light (estimated by eye, builder samples exact values): canvas `#F6F5F1`,
-  sidebar and cards `#FFFFFF`, raised `#EFEEEA`, borders `#E6E4DE`, text
-  `#1A1A1A` / `#6B6B66` / `#9A9A94`, primary action black with white text.
-- Single source of truth: `src/theme.css`, one token set per theme.
-- No brand accent color. Green is status only, never primary action. Status
-  colors keep one meaning in both themes: green allow/flowing, red
-  block/refused, amber warn, violet approval, blue info.
-- Topology nodes stay neutral; category is a small tinted icon square; status
-  appears only on lines and small badges.
-- Type: system stack + system mono (IDs, values, code). Brand mark: white
-  N-symbol on dark (`nexus-symbol.png`); black on light
-  (`nexus-symbol-dark.png`). Never amber.
-- Components: HeroUI v3 (Tailwind v4 + React Aria), adopted gradually; docs
-  from HeroUI v3 only. The topology is custom SVG.
-- Every screen is verified in both themes before it counts as done.
+- Agents never hold provider keys. A token is read inside the server only and never appears in tool output, errors or the audit log.
+- Only the person using the control panel can add or remove an account, switch its mode, or connect an agent. An agent can neither add an account nor grant itself writes; `nexus.accounts` tells it to ask the person.
+- Every refusal happens before any tool call to the provider. (For a remote service the tool list is read first, so "before any tool call" is the exact promise.)
+- A call that names no account, an unknown account, or an ambiguous one is blocked with the list of valid labels. With exactly one account, that account is used. A bare service name never selects an account.
+- `connection_id` and `workspace_path` are Nexus internals and are refused as arguments. Provider arguments such as `project_id` pass through.
+- Reads allow. Safe writes run only in `safe-writes` mode. Destructive and unannotated tools never run in any mode.
+- Upstream traffic is https only, with no redirects. The local server answers only to loopback Host values, refuses any `Origin` header, and needs the bearer token on every route except `GET /healthz`.
+- Agent settings files are edited only when the person presses Connect or Replace. Each change makes a `0600` backup, touches only the `nexus` entry, and never prints the token.
+- Updates are checked, never downloaded or run: a signed manifest, a version strictly newer than this one, a link to the release page.
+- No signing key, update key or provider secret is ever in the repository, a test, a log or a screenshot.
+
+## Visual identity
+
+- Two themes, dark and light, following the system setting by default with a manual choice in Settings. Flat rounded cards, small uppercase section labels, system type, colour used sparingly.
+- No brand accent colour. Green means allowed or running, red means blocked or failed, amber means warning. Tests require 4.5:1 contrast for text and 3:1 for status dots on every surface they are drawn on, in both themes.
+- iced 0.14.0 with the software renderer. In iced 0.14 only text inputs take keyboard focus; this is a known accessibility limit.
+- Every screen is checked in both themes before it counts as done (`docs/ui-screenshots`).

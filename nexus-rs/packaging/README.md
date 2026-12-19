@@ -46,7 +46,7 @@ The same checks run in `cargo test` as `crates/nexus-app/tests/serve_smoke.rs` o
 
 ## What a real release still needs (not done, and not done here)
 
-- A code-signing identity per system (Apple Developer ID plus notarization; a Windows certificate) and the CI secrets for them. See `docs/code-signing.md` in the repository for the plan.
+- A code-signing identity per system (Apple Developer ID plus notarization; a Windows certificate) and the CI secrets for them. The account and certificate steps are in `docs/old-app/code-signing.md` (written for the old workflow, so ignore its workflow variables); what a new release workflow needs is in `docs/release-workflow-draft.md`.
 - The update key pair: generate an Ed25519 key offline, put the public half in `UPDATE_PUBLIC_KEY_B64` and the manifest's https address in `UPDATE_MANIFEST_URL` (both in `crates/nexus-app/src/update.rs`, both empty today), and sign each release's manifest with the private half. Until then the app's "Check for updates" says it is not switched on.
 - Somewhere to host the bundles and the signed manifest.
 - A decision on `.msi`, `.dmg` and `.AppImage` wrappers. These scripts stop at an archive.

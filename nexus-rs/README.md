@@ -1,8 +1,8 @@
 # nexus-rs
 
-The Rust rebuild of Nexus (v1): a local bucket of services, each with several signed-in accounts. See `docs/v1-rust-plan.md` for the plan. This folder is its own Cargo workspace and does not touch `src-tauri/`, `mcp/` or `src/`.
+The Rust rebuild of Nexus (v1): a local bucket of services, each with several signed-in accounts. See `docs/v1-rust-plan.md` for the plan and `../README.md` for how to build and run it. This folder is its own Cargo workspace; the earlier Node and Tauri app that it replaced was removed in M6 and lives only in Git history.
 
-Status: **M1 (`nexus-core`), M2 (`nexus-mcp`, `nexus serve`), M3 (`nexus-auth`, built and tested with fakes; the real-account run is still to do), M4 (the iced control panel in `nexus-app`) and M5 (agent connect, the login service, unsigned packaging scripts, update checking; nothing yet run against a real agent or service manager)**.
+Status: **M1 to M6 are built** (`nexus-core`, `nexus-mcp`, `nexus-auth`, the iced control panel, agent connect, the login service, unsigned packaging scripts, update checking, and the open-source preparation in M6). Everything is tested against fakes and temporary folders; nothing has yet been run against a real provider account, a real agent or a real service manager (`docs/m3-manual-test.md`, `docs/m5-manual-test.md`).
 
 ```sh
 cd nexus-rs
@@ -144,4 +144,4 @@ Tests are in `crates/nexus-mcp/tests/`: `e2e.rs` (a JSON-RPC session over HTTP a
 
 M5 tests: `src/tests/connect.rs` (config writers: replace, backup, `0600`, idempotent re-run, symlinks, JSON that cannot be edited), `src/tests/service.rs` (service files as text, fake service manager and runner), `src/tests/update.rs` (accept, tampered, wrong key, older version, not configured), the flows and widgets for the new screens, and `tests/serve_smoke.rs`, which starts the real `nexus serve` against a temp folder.
 
-Only Linux has been run so far; permission tests are `cfg(unix)`. CI now runs fmt, clippy and the tests of this workspace on Linux, macOS and Windows.
+Permission tests are `cfg(unix)`. CI runs fmt, clippy with warnings denied and the tests of this workspace on Linux, macOS and Windows.

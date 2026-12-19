@@ -1,31 +1,32 @@
-# Nexus Guard — decisions log
+# Nexus Guard: decisions log (v1)
 
-**Source of truth:** Notion “Nexus — Product & Technical Strategy” §8 and §15 (paper is the single source of truth; mirrored 2026-09-30 from the 2026-09-29 version).
-**Rule:** if this file and the paper differ, the paper wins.
+Decisions for the Rust rebuild. The reasons and the evidence are in `docs/v1-rust-plan.md`, in the section named in the last column. The decisions of the earlier project-based app are in `docs/old-app/DECISIONS.md` and are history; where the two differ, this file wins.
 
-| Date | Decision | Status | Paper |
+| Date | Decision | Status | Plan section |
 | --- | --- | --- | --- |
-| 2026-09-26 | Dark visual theme chosen | Superseded | §15 |
-| 2026-09-27 | Codex-aligned dark palette locked | Locked (dark palette) | §11 |
-| 2026-09-27 | Navigation: Home, project sidebar with Bindings, global Services / Agents / Settings | Locked | §12 |
-| 2026-09-28 | MVP simplified: agents connect to Nexus, Nexus connects to services registered once. Guard out of MVP, possible paid feature | Locked | §4, §14 |
-| 2026-09-28 | No whole-page scrolling in any tab | Locked | §8 |
-| 2026-09-29 | Execution model: agents call through Nexus, Nexus forwards with the bound account's credentials, agents never hold keys | Locked | §3, §8 |
-| 2026-09-29 | MVP catalog: about 50 services by category (final list pending) | Superseded 2026-10-08 | §13 |
-| 2026-09-29 | Topology view is MVP: drag-to-link with explicit confirm, fixed columns, canvas never writes directly | Locked | §12 |
-| 2026-09-29 | Themes: dark and light, system default with manual toggle (supersedes dark-only) | Locked | §11 |
-| 2026-09-29 | Component library: HeroUI v3, adopted gradually | Locked | §11 |
-| 2026-10-08 | Services fail closed: only tools a service marks read-only (readOnlyHint true, not destructiveHint) pass; writes need "Allow safe writes" per binding, never in production. Applies to sign-in (curated) and self-added services; native Supabase/GitHub allowlists stay | Locked | — |
-| 2026-10-08 | No fixed ~50-service catalog target: ship Supabase + GitHub built in, the 24 sign-in services in mcp/services.json, and user-added services; add more on tester demand | Locked | — |
-| 2026-10-08 | Vault lock removed: no app password; service logins live in the system keychain; the server runs only while the app is open | Locked | — |
+| 2026-12-17 | v1 is an account bucket: a service has several signed-in accounts and the agent names the account on each call. No projects, workspaces, environments or topology | Locked | What v1 is |
+| 2026-12-17 | The whole app is Rust (core, MCP server, sign-in, keychain, iced UI). No Tauri, no webview, no Node | Locked | What v1 is |
+| 2026-12-17 | Open source from the start | Locked; licence choice awaits the owner | What v1 is |
+| 2026-12-17 | The agent is the adversary: same user, shell access. v1 promises no credential extraction through Nexus, only what the account's mode allows, and no secret in output or log. It does not promise protection from a same-user reader of the keychain | Locked | Threat model |
+| 2026-12-17 | Account mode `read-only` (default) or `safe-writes` replaces write grants and production gating; set only in the app | Locked | Behavior spec |
+| 2026-12-17 | Decisions are `allow` or `block`; there is no approval step | Locked | Behavior spec |
+| 2026-12-18 | UI: iced 0.14.0, software renderer only | Locked | Spike (M0) |
+| 2026-12-18 | The server runs as a login service (`nexus serve`); the control panel is the second mode of the same binary | Locked | Workspace layout |
+| 2026-12-18 | MCP SDK: `rmcp` 3.16.0 pinned, hand-written handler, `reqwest` with `rustls` on the `ring` provider, https only and no redirects upstream | Locked | M2 decisions |
+| 2026-12-18 | Local access: random port (20000 to 31999) and a random bearer token in `local-server.json` (`0600`); Host and Origin refused on every route; token never in the URL | Locked | M2 decisions |
+| 2026-12-18 | Supabase uses the generic OAuth code and renews; the publishable-key paste flow is dropped | Locked | M3 decisions |
+| 2026-12-18 | OAuth endpoints must be https, public and on the issuer's host; `resource` must equal the service address; no redirects, 1 MiB body cap, timeouts | Locked | M3 decisions |
+| 2026-12-19 | The default config folder is `<old folder>/v1`; user-added services go in `added-services.json`; Reset deletes a fixed list of names only | Locked | M5 decisions |
+| 2026-12-19 | Agent settings files are edited directly (never `claude mcp add --header`), with a `0600` backup, only the `nexus` entry, and a confirmed replace of a foreign one | Locked | M5 decisions |
+| 2026-12-19 | `request_access` stays in the audit log, marked `check: true` | Locked | M5 decisions |
+| 2026-12-19 | Update checking only: a signed manifest, a strictly newer version, a link to the release page. Nothing is downloaded or run | Locked | M5 decisions |
+| 2026-12-19 | The old Node, Tauri and React stack is removed from the tree; history keeps it. Nothing in history is rewritten | Locked | M6 decisions |
+| 2026-12-19 | Licence `MIT OR Apache-2.0`, copyright holder "Nexus Guard contributors" | Proposed: the owner must confirm before the repo goes public | M6 decisions |
+| 2026-12-19 | Security reports go through GitHub private vulnerability reporting | Proposed: the maintainer must enable it | M6 decisions |
 
-## Standing rules (paper §8, §14)
+## Standing rules
 
-- Only the developer can change bindings or permissions; agents cannot grant themselves access.
-- Agents may propose mapping changes; the developer must approve.
-- Branch, workspace, and external `.nexus/project.json` edits need developer confirmation.
-- Discovering a project does not create it; the developer registers explicitly.
-- No agent MCP config is modified without a confirm step with a diff and a backup.
-- Nexus does not sandbox the filesystem; rollback belongs to the provider.
-- All agents use one persistent local HTTP Nexus; no per-agent stdio subprocesses.
-- Guard (post-MVP): fail-open must be explicit per environment; unanswered approvals deny; an agent can never disable Guard or edit its policy.
+- Only the person using the control panel can add or remove an account, switch a mode or connect an agent. Agents cannot grant themselves access.
+- Nexus does not sandbox the filesystem or stop direct provider use; rollback belongs to the provider.
+- No agent settings file is changed except by a button the person pressed, and every change leaves a backup.
+- Nexus trusts a service's own tool annotations (an accepted risk, in `SECURITY.md`).
