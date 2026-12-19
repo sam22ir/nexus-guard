@@ -137,6 +137,8 @@ struct Strict {
     deletes: usize,
     fail_write: Option<usize>,
     fail_delete: Option<usize>,
+    /// An entry that cannot be read (the way a damaged or non-text one cannot).
+    fail_get: Option<String>,
 }
 
 impl StrictEntries {
@@ -149,6 +151,7 @@ impl StrictEntries {
                 deletes: 0,
                 fail_write: None,
                 fail_delete: None,
+                fail_get: None,
             })),
         }
     }
@@ -172,10 +175,16 @@ impl StrictEntries {
         s.fail_delete = Some(n);
     }
 
+    /// Reading this entry fails (writing and deleting it still work) until `heal`.
+    fn fail_get(&self, name: &str) {
+        self.shared.lock().unwrap().fail_get = Some(name.to_string());
+    }
+
     fn heal(&self) {
         let mut s = self.shared.lock().unwrap();
         s.fail_write = None;
         s.fail_delete = None;
+        s.fail_get = None;
     }
 
     fn writes_so_far(&self) -> usize {
@@ -222,6 +231,11 @@ impl StrictEntries {
 
 impl SecretStore for StrictEntries {
     fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        if self.shared.lock().unwrap().fail_get.as_deref() == Some(key) {
+            return Err(SecretError::new(
+                "The saved sign-in could not be read. Sign in to this account again.",
+            ));
+        }
         Ok(self.raw(key).map(Secret::new))
     }
 
@@ -595,6 +609,39 @@ fn delete_removes_the_header_and_every_chunk() {
         store.get("other").unwrap().unwrap().expose(),
         token_record(2048)
     );
+}
+
+/// An entry that cannot be read must still be replaceable: "sign in to this account again"
+/// writes a new record, and that write must not fail on the same unreadable entry.
+#[test]
+fn an_unreadable_entry_can_still_be_replaced_and_read_back() {
+    for old in [
+        token_record(300),
+        token_record(2048),
+        token_record(4096),
+        "nexus-chunked-v1:b:3:2500".to_string(),
+    ] {
+        for new in [token_record(300), token_record(2048), token_record(4096)] {
+            let (raw, store) = chunked();
+            if old.starts_with("nexus-chunked") {
+                raw.put_raw(KEY, &old);
+                raw.put_raw(&format!("{KEY}#b1"), "stale");
+            } else {
+                store.set(KEY, &Secret::new(old.clone())).unwrap();
+            }
+            raw.fail_get(KEY);
+            assert!(store.get(KEY).is_err());
+            store.set(KEY, &Secret::new(new.clone())).unwrap();
+            raw.heal();
+            assert_eq!(read(&store).unwrap(), new);
+            let expected = if new.encode_utf16().count() <= ENTRY_LIMIT_UNITS {
+                1
+            } else {
+                1 + entries_for(&new)
+            };
+            assert_eq!(raw.names().len(), expected, "{:?}", raw.names());
+        }
+    }
 }
 
 #[test]

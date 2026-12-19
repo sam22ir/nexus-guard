@@ -351,11 +351,17 @@ impl<S: SecretStore> SecretStore for ChunkedSecretStore<S> {
 
     fn set(&self, key: &str, value: &Secret) -> Result<(), SecretError> {
         let text = value.expose();
-        let old = self.inner.get(key)?;
-        let old_is_chunked = old
-            .as_ref()
-            .is_some_and(|s| s.expose().starts_with(HEADER_PREFIX));
-        let old_header = old.as_ref().and_then(|s| Header::parse(s.expose()));
+        // What is there now. An entry that cannot be read (damaged, or not text) must still
+        // be replaceable, or "sign in again" would fail the same way every time: its state
+        // is then unknown, so the new record goes to set A and every older chunk is cleared.
+        let (old_is_chunked, old_header) = match self.inner.get(key) {
+            Ok(Some(old)) => (
+                old.expose().starts_with(HEADER_PREFIX),
+                Header::parse(old.expose()),
+            ),
+            Ok(None) => (false, None),
+            Err(_) => (true, None),
+        };
 
         if units(text) <= ENTRY_LIMIT_UNITS && !text.starts_with(HEADER_PREFIX) {
             self.inner.set(key, value)?;
