@@ -14,7 +14,7 @@ Status: **alpha**. Everything is built and tested against fakes and temporary fo
 - **A log you can read.** Every decision goes to `audit.jsonl` in the config folder (`ts`, `agent`, `service`, `account`, `operation`, `decision`, `reason`), before the provider is called, and never holds a token or an argument.
 - **A control panel.** Add and remove accounts, flip an account between read-only and safe-writes, read Activity, connect agents, and set up the login service that keeps the server running. No terminal is needed.
 
-Rules and threat model: [SECURITY.md](SECURITY.md). Plan, decisions and what is not verified: [docs/v1-rust-plan.md](docs/v1-rust-plan.md). Domain words: [CONTEXT.md](CONTEXT.md).
+Rules and threat model: [SECURITY.md](SECURITY.md). Bundled fonts and their licences: [docs/third-party.md](docs/third-party.md). Plan, decisions and what is not verified: [docs/v1-rust-plan.md](docs/v1-rust-plan.md). Domain words: [CONTEXT.md](CONTEXT.md).
 
 ## Build, test and run
 

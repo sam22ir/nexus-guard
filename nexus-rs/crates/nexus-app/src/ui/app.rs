@@ -166,6 +166,12 @@ pub const APPLICATION_ID: &str = "nexus-guard";
 const WINDOW_ICON: &[u8] = include_bytes!("../../assets/window-icon-64.rgba");
 const WINDOW_ICON_SIDE: u32 = 64;
 
+/// Inter, Latin subset, regular and medium (SIL OFL 1.1; where they came from and how they
+/// were unpacked is in `docs/third-party.md`). Characters outside the subset fall back to
+/// a system font.
+const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular-latin.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium-latin.ttf");
+
 fn window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(WINDOW_ICON.to_vec(), WINDOW_ICON_SIDE, WINDOW_ICON_SIDE).ok()
 }
@@ -188,6 +194,9 @@ pub(crate) fn window_settings() -> window::Settings {
 pub fn run(backend: Arc<dyn Backend>, options: PanelOptions) -> iced::Result {
     iced::application(move || App::new(backend.clone(), &options), update, view)
         .title("Nexus")
+        .font(INTER_REGULAR)
+        .font(INTER_MEDIUM)
+        .default_font(style::REGULAR)
         .theme(theme)
         .scale_factor(|app: &App| app.scale)
         .subscription(subscription)
@@ -199,6 +208,26 @@ pub fn run(backend: Arc<dyn Backend>, options: PanelOptions) -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two font files are TrueType, and the family names are the ones `style::REGULAR`
+    /// and `style::MEDIUM` ask for (the medium file's family really is "Inter Medium").
+    #[test]
+    fn the_bundled_fonts_have_the_names_the_style_asks_for() {
+        let has = |font: &[u8], name: &str| {
+            let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            font.windows(utf16.len()).any(|w| w == utf16.as_slice())
+        };
+        for font in [INTER_REGULAR, INTER_MEDIUM] {
+            assert_eq!(&font[..4], &[0, 1, 0, 0], "a TrueType file");
+        }
+        assert!(has(INTER_REGULAR, "Inter Regular"));
+        assert!(has(INTER_MEDIUM, "Inter Medium"));
+        assert_eq!(format!("{:?}", style::REGULAR), format!("{:?}", iced::Font::with_name("Inter")));
+        assert_eq!(
+            format!("{:?}", style::MEDIUM),
+            format!("{:?}", iced::Font::with_name("Inter Medium"))
+        );
+    }
 
     #[test]
     fn the_window_has_an_icon_of_the_size_it_says() {
