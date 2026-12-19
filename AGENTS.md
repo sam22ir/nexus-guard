@@ -36,7 +36,7 @@ CI (`.github/workflows/ci.yml`) runs fmt, clippy with warnings denied, and the t
 
 ## Coding style
 
-- Rust 2024, `rust-version` 1.88, `unsafe_code = "forbid"` for the whole workspace. Use the existing `rustfmt` style; two spaces in Markdown; kebab-case for new documentation files.
+- Rust 2024, `rust-version` 1.89, `unsafe_code = "forbid"` for the whole workspace. Use the existing `rustfmt` style; two spaces in Markdown; kebab-case for new documentation files.
 - iced is pinned to 0.14.0 with the software renderer (`tiny-skia`) only. Do not enable `wgpu`.
 - Keep security decisions in `nexus-core` (`policy`, `gateway`) and `nexus-auth` (`policy`). The UI shows decisions; it never makes them or copies the rules.
 - Decisions are `allow` or `block`. There is no approval step.

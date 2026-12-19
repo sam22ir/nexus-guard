@@ -6,7 +6,7 @@ Do not report a vulnerability in an issue or pull request. Use the private route
 
 ## Build and test
 
-You need [Rust](https://rustup.rs) 1.88 or newer. Everything is under `nexus-rs/`.
+You need [Rust](https://rustup.rs) 1.89 or newer. Everything is under `nexus-rs/`.
 
 ```sh
 cd nexus-rs

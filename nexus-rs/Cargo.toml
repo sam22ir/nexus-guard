@@ -5,7 +5,7 @@ members = ["crates/nexus-core", "crates/nexus-auth", "crates/nexus-mcp", "crates
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 license = "MIT OR Apache-2.0"
 

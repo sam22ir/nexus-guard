@@ -18,7 +18,7 @@ Rules and threat model: [SECURITY.md](SECURITY.md). Plan, decisions and what is 
 
 ## Build, test and run
 
-You need [Rust](https://rustup.rs) 1.88 or newer. Everything is under `nexus-rs/`, one Cargo workspace; there is no Node, Tauri or web build.
+You need [Rust](https://rustup.rs) 1.89 or newer. Everything is under `nexus-rs/`, one Cargo workspace; there is no Node, Tauri or web build.
 
 ```sh
 cd nexus-rs

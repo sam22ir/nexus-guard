@@ -94,7 +94,7 @@ All three requirements hold in `rmcp` 3.16.0 (read in the crate source, not the 
 
 Chosen, with these terms:
 
-- Resolved and pinned: `rmcp = "=3.16.0"` (3.12.1 to 3.16.0 shipped in about two weeks, so no floating version for a security boundary). Features: `server`, `client`, `transport-streamable-http-server`, `transport-streamable-http-client-reqwest`, `reqwest-tls-no-provider`; default features off. MSRV is 1.88, the same as the workspace.
+- Resolved and pinned: `rmcp = "=3.16.0"` (3.12.1 to 3.16.0 shipped in about two weeks, so no floating version for a security boundary). Features: `server`, `client`, `transport-streamable-http-server`, `transport-streamable-http-client-reqwest`, `reqwest-tls-no-provider`; default features off. MSRV is 1.89, the same as the workspace (it was 1.88 until the final review found that `aes 0.9.3`, in the Linux keychain build, needs 1.89; CI now checks the declared minimum).
 - TLS is `rustls` on the `ring` provider, installed once at start (`reqwest` 0.13 `rustls-no-provider`). The default `aws-lc-rs` provider is not in the tree, so no build needs NASM or CMake on Windows. `ring`'s default provider is marked deprecated by `rustls` because it lacks post-quantum key exchange; acceptable for now, revisit when `rustls` offers a supported `ring` path.
 - The handler is hand-written (`ServerHandler::list_tools` and `call_tool`), not the `#[tool_router]` macro, so `tools/list` returns exactly the three dotted tools while the underscore and `<service>__<tool>` names stay callable.
 - `nexus-core`'s `Gateway` and `Provider` stay synchronous (no change to M1's tests). The server runs each call with `spawn_blocking`; `UpstreamProvider` runs the async client with `Handle::block_on`, which is allowed on a blocking-pool thread.
