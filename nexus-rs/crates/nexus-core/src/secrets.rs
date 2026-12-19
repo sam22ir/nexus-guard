@@ -283,22 +283,52 @@ fn split_chunks(text: &str) -> Vec<&str> {
 ///   character) under `key#a1`, `key#a2`, ... (or `key#b1`, ...), and `key` holds a header
 ///   `nexus-chunked-v1:<set>:<chunks>:<length>`.
 /// - `get` puts the chunks back together and fails (an error, never part of a secret) if
-///   the header is damaged, a chunk is missing or the length does not match.
+///   the header is damaged, a chunk is missing or the length does not match. A missing
+///   chunk or wrong length is tried once more from the header first, because a `set` at
+///   the same time looks the same for a moment.
 /// - `set` writes the new chunks to the set the header does not use, then switches the
 ///   header, then removes the old chunks. A write that fails before the header switch
 ///   leaves the old record whole and readable; a failure while removing old chunks is
 ///   reported but the new record is already in place.
 /// - `delete` removes every chunk of both sets and then the header, so nothing is left.
 ///
-/// A reader that runs between the header switch and the removal of the old chunks can see
-/// a missing chunk and gets the error; the next read works.
+/// Two writers at once can still leave a mix whose length happens to match; `SECURITY.md`
+/// lists that as accepted (the result is "sign in again").
 pub struct ChunkedSecretStore<S> {
     inner: S,
+}
+
+/// One attempt to read a record.
+enum Read {
+    Done(Option<Secret>),
+    /// A chunk was missing or the length was wrong: damaged, or a `set` was running.
+    Torn,
 }
 
 impl<S: SecretStore> ChunkedSecretStore<S> {
     pub fn new(inner: S) -> Self {
         ChunkedSecretStore { inner }
+    }
+
+    fn read(&self, key: &str) -> Result<Read, SecretError> {
+        let Some(first) = self.inner.get(key)? else {
+            return Ok(Read::Done(None));
+        };
+        if !first.expose().starts_with(HEADER_PREFIX) {
+            return Ok(Read::Done(Some(first)));
+        }
+        let header = Header::parse(first.expose()).ok_or_else(unreadable)?;
+        let mut whole = String::with_capacity(header.units);
+        for number in 1..=header.chunks {
+            match self.inner.get(&chunk_name(key, header.slot, number))? {
+                Some(chunk) => whole.push_str(chunk.expose()),
+                None => return Ok(Read::Torn),
+            }
+        }
+        if units(&whole) != header.units {
+            return Ok(Read::Torn);
+        }
+        Ok(Read::Done(Some(Secret::new(whole))))
     }
 
     /// Delete the chunks of `slot` after the first `keep`. Chunks are written from the
@@ -328,50 +358,41 @@ impl<S> fmt::Debug for ChunkedSecretStore<S> {
 
 impl<S: SecretStore> SecretStore for ChunkedSecretStore<S> {
     fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
-        let Some(first) = self.inner.get(key)? else {
-            return Ok(None);
-        };
-        if !first.expose().starts_with(HEADER_PREFIX) {
-            return Ok(Some(first));
+        // A `set` that runs at the same time switches the header and then removes the old
+        // chunks, so a reader can find a chunk gone (or a mix whose length is wrong) when
+        // nothing is damaged. Read the header again and try the whole read once more; only
+        // a second failure is an error.
+        match self.read(key)? {
+            Read::Done(record) => Ok(record),
+            Read::Torn => match self.read(key)? {
+                Read::Done(record) => Ok(record),
+                Read::Torn => Err(unreadable()),
+            },
         }
-        let header = Header::parse(first.expose()).ok_or_else(unreadable)?;
-        let mut whole = String::with_capacity(header.units);
-        for number in 1..=header.chunks {
-            let chunk = self
-                .inner
-                .get(&chunk_name(key, header.slot, number))?
-                .ok_or_else(unreadable)?;
-            whole.push_str(chunk.expose());
-        }
-        if units(&whole) != header.units {
-            return Err(unreadable());
-        }
-        Ok(Some(Secret::new(whole)))
     }
 
     fn set(&self, key: &str, value: &Secret) -> Result<(), SecretError> {
         let text = value.expose();
-        // What is there now. An entry that cannot be read (damaged, or not text) must still
-        // be replaceable, or "sign in again" would fail the same way every time: its state
-        // is then unknown, so the new record goes to set A and every older chunk is cleared.
-        let (old_is_chunked, old_header) = match self.inner.get(key) {
-            Ok(Some(old)) => (
-                old.expose().starts_with(HEADER_PREFIX),
-                Header::parse(old.expose()),
-            ),
-            Ok(None) => (false, None),
-            Err(_) => (true, None),
-        };
 
         if units(text) <= ENTRY_LIMIT_UNITS && !text.starts_with(HEADER_PREFIX) {
             self.inner.set(key, value)?;
-            if old_is_chunked {
-                self.remove_chunks(key, Slot::A, 0)?;
-                self.remove_chunks(key, Slot::B, 0)?;
-            }
-            return Ok(());
+            // Always clear the chunks of both sets, whatever was here: a chunked write that
+            // failed part way over a plain record leaves some behind, and nothing else
+            // would ever remove them. It costs two reads that find nothing.
+            self.remove_chunks(key, Slot::A, 0)?;
+            return self.remove_chunks(key, Slot::B, 0);
         }
 
+        // Which set the header uses now. An entry that cannot be read (damaged, or not
+        // text) must still be replaceable, or "sign in again" would fail the same way every
+        // time: its state is then unknown, so the new record goes to set A and every older
+        // chunk is cleared after it.
+        let old_header = self
+            .inner
+            .get(key)
+            .ok()
+            .flatten()
+            .and_then(|old| Header::parse(old.expose()));
         let pieces = split_chunks(text);
         if pieces.len() > MAX_CHUNKS {
             return Err(SecretError::new(

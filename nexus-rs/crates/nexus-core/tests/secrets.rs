@@ -139,6 +139,10 @@ struct Strict {
     fail_delete: Option<usize>,
     /// An entry that cannot be read (the way a damaged or non-text one cannot).
     fail_get: Option<String>,
+    /// Runs once, just before the next read of this entry (a concurrent writer, say).
+    before_get: Option<(String, Box<dyn FnOnce() + Send>)>,
+    /// The name of every read, in order.
+    reads: Vec<String>,
 }
 
 impl StrictEntries {
@@ -152,6 +156,8 @@ impl StrictEntries {
                 fail_write: None,
                 fail_delete: None,
                 fail_get: None,
+                before_get: None,
+                reads: Vec::new(),
             })),
         }
     }
@@ -178,6 +184,16 @@ impl StrictEntries {
     /// Reading this entry fails (writing and deleting it still work) until `heal`.
     fn fail_get(&self, name: &str) {
         self.shared.lock().unwrap().fail_get = Some(name.to_string());
+    }
+
+    /// Run `action` once, just before the next read of `name`.
+    fn before_next_get(&self, name: &str, action: impl FnOnce() + Send + 'static) {
+        self.shared.lock().unwrap().before_get = Some((name.to_string(), Box::new(action)));
+    }
+
+    fn reads_of(&self, name: &str) -> usize {
+        let s = self.shared.lock().unwrap();
+        s.reads.iter().filter(|n| n.as_str() == name).count()
     }
 
     fn heal(&self) {
@@ -231,6 +247,21 @@ impl StrictEntries {
 
 impl SecretStore for StrictEntries {
     fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        let before = {
+            let mut s = self.shared.lock().unwrap();
+            s.reads.push(key.to_string());
+            match s.before_get.take() {
+                Some((name, action)) if name == key => Some(action),
+                other => {
+                    s.before_get = other;
+                    None
+                }
+            }
+        };
+        // Outside the lock: the action may use this store.
+        if let Some(action) = before {
+            action();
+        }
         if self.shared.lock().unwrap().fail_get.as_deref() == Some(key) {
             return Err(SecretError::new(
                 "The saved sign-in could not be read. Sign in to this account again.",
@@ -642,6 +673,68 @@ fn an_unreadable_entry_can_still_be_replaced_and_read_back() {
             assert_eq!(raw.names().len(), expected, "{:?}", raw.names());
         }
     }
+}
+
+/// Review N1: a chunked write over a plain record that fails part way leaves chunks behind.
+/// A later plain set must clear them, whatever was stored before it.
+#[test]
+fn a_plain_set_clears_chunks_left_by_a_failed_chunked_write() {
+    let (raw, store) = chunked();
+    let plain = "{\"access_token\":\"plain\"}";
+    store.set(KEY, &Secret::new(plain)).unwrap();
+    // The chunked write lands its first chunk and fails on the second.
+    raw.fail_write(2);
+    assert!(store.set(KEY, &Secret::new(token_record(4096))).is_err());
+    raw.heal();
+    assert_eq!(read(&store).unwrap(), plain, "the plain record still reads");
+    assert!(
+        raw.names()
+            .iter()
+            .any(|n| n.starts_with(&format!("{KEY}#"))),
+        "the failed write left a chunk behind: {:?}",
+        raw.names()
+    );
+    store
+        .set(KEY, &Secret::new("{\"access_token\":\"plain2\"}"))
+        .unwrap();
+    assert_eq!(raw.names(), vec![KEY.to_string()], "nothing is left over");
+}
+
+/// Review N2: a reader that runs while a `set` switches sets finds a chunk gone. That is not
+/// a damaged record: the read starts over from the header and gets the new record.
+#[test]
+fn a_read_that_meets_a_concurrent_set_reads_again_and_gets_the_new_record() {
+    let (raw, store) = chunked();
+    let old = token_record(4096);
+    let new = format!("{}-newer", token_record(4096));
+    store.set(KEY, &Secret::new(old)).unwrap();
+    let writer = ChunkedSecretStore::new(raw.clone());
+    let record = new.clone();
+    // After the reader has the header (set A) and before it reads the first chunk, a writer
+    // switches the header to set B and removes set A.
+    raw.before_next_get(&format!("{KEY}#a1"), move || {
+        writer.set(KEY, &Secret::new(record)).unwrap();
+    });
+    let before = raw.reads_of(KEY);
+    assert_eq!(read(&store).unwrap(), new);
+    // The reader read the header twice and the writer's own `set` read it once.
+    assert_eq!(raw.reads_of(KEY) - before, 3, "the header was read again");
+}
+
+/// A record that is still torn on the second attempt is an error, after exactly one retry.
+#[test]
+fn a_record_still_torn_on_the_second_read_is_an_error_after_one_retry() {
+    let (raw, store) = chunked();
+    store.set(KEY, &Secret::new(token_record(4096))).unwrap();
+    raw.remove_raw(&format!("{KEY}#a2"));
+    let before = raw.reads_of(KEY);
+    assert!(store.get(KEY).is_err());
+    assert_eq!(raw.reads_of(KEY) - before, 2, "one retry, no more");
+    // A damaged header is not a race: no retry.
+    raw.put_raw(KEY, "nexus-chunked-v1:zzz");
+    let before = raw.reads_of(KEY);
+    assert!(store.get(KEY).is_err());
+    assert_eq!(raw.reads_of(KEY) - before, 1);
 }
 
 #[test]
