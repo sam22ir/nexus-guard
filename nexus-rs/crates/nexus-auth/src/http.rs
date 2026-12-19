@@ -28,6 +28,9 @@ pub struct Timing {
     pub second: Duration,
     /// How long a connection to the loopback page may take to send its request.
     pub callback_read: Duration,
+    /// How long asking a provider to revoke a token may take, from connecting to the last
+    /// byte. Short: removing an account must never wait on a provider that is down.
+    pub revoke_request: Duration,
 }
 
 impl Default for Timing {
@@ -37,6 +40,7 @@ impl Default for Timing {
             request: Duration::from_secs(20),
             second: Duration::from_secs(1),
             callback_read: Duration::from_secs(3),
+            revoke_request: Duration::from_secs(5),
         }
     }
 }
@@ -130,6 +134,17 @@ impl Http {
         fields: &[(&str, &str)],
         basic: Option<(&str, &str)>,
     ) -> Result<Reply, AuthError> {
+        self.post_form_within(url, fields, basic, None).await
+    }
+
+    /// [`Http::post_form`] with its own time limit, shorter than the client's.
+    pub async fn post_form_within(
+        &self,
+        url: &Url,
+        fields: &[(&str, &str)],
+        basic: Option<(&str, &str)>,
+        limit: Option<Duration>,
+    ) -> Result<Reply, AuthError> {
         let body = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(fields.iter().copied())
             .finish();
@@ -141,6 +156,9 @@ impl Http {
             .body(body);
         if let Some((id, secret)) = basic {
             request = request.basic_auth(id, Some(secret));
+        }
+        if let Some(limit) = limit {
+            request = request.timeout(limit);
         }
         finish(request).await
     }

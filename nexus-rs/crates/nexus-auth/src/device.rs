@@ -168,6 +168,8 @@ impl AuthClient {
         }
         let ctx = TokenContext {
             token_endpoint: url.to_string(),
+            // A public device-flow client has no secret, and GitHub's revoke calls need one.
+            revocation_endpoint: None,
             client_id: sign_in.client_id.clone(),
             client_secret: None,
             auth_method: AuthMethod::None,

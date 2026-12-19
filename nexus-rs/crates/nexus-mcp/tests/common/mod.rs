@@ -337,23 +337,34 @@ impl TestNexus {
     /// A server on an ephemeral port; every service the tests use is sent to the fake
     /// upstream. No accounts yet.
     pub async fn start() -> TestNexus {
+        Self::start_with(false).await
+    }
+
+    /// Like [`TestNexus::start`], but the gateway re-reads `added-services.json` on every
+    /// call, the way `nexus serve` does. A service called "acme" is sent to the fake
+    /// upstream once someone adds it.
+    pub async fn start_watching_added_services() -> TestNexus {
+        Self::start_with(true).await
+    }
+
+    async fn start_with(watch: bool) -> TestNexus {
         let dir = TempDir::new().unwrap();
         let paths = ConfigPaths::new(dir.path().to_path_buf());
         let upstream = Upstream::start().await;
         let secrets = MemorySecretStore::new();
-        let overrides: HashMap<String, String> = ["linear", "supabase", "github"]
+        let overrides: HashMap<String, String> = ["linear", "supabase", "github", "acme"]
             .iter()
             .map(|id| (id.to_string(), upstream.url()))
             .collect();
         let provider =
             UpstreamProvider::with_overrides(tokio::runtime::Handle::current(), overrides).unwrap();
         let catalog = Catalog::builtin();
-        let gateway = Arc::new(Gateway::new(
-            paths.clone(),
-            catalog.clone(),
-            secrets.clone(),
-            provider,
-        ));
+        let gateway = Gateway::new(paths.clone(), catalog.clone(), secrets.clone(), provider);
+        let gateway = Arc::new(if watch {
+            gateway.with_added_services()
+        } else {
+            gateway
+        });
         let token = "0123456789abcdef".repeat(4);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

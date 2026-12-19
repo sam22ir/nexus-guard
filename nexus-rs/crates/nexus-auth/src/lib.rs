@@ -8,6 +8,8 @@
 //!   token record in the keychain under `account:<service>:<account_id>`.
 //! - **Refresh** ([`AuthClient::refresh`], [`TokenRefresher`]): before a token expires and
 //!   once on a 401, wired into `nexus-core`'s gateway.
+//! - **Revoke** ([`AuthClient::revoke`]): when an account is removed, ask the provider to
+//!   revoke the token (RFC 7009), best effort, one short try.
 //!
 //! The library never opens a browser: the app opens the URL it is given. It has no
 //! logging, and no type that holds a token, code or verifier implements `Debug` or
@@ -29,6 +31,7 @@ mod finish;
 mod http;
 pub mod policy;
 mod refresh;
+mod revoke;
 mod tokens;
 
 pub use browser::BrowserSignIn;
@@ -42,6 +45,7 @@ pub use error::AuthError;
 pub use finish::{AccountTarget, SignedIn, finish_sign_in};
 pub use http::{RESPONSE_CAP, Timing, fetch_https};
 pub use refresh::TokenRefresher;
+pub use revoke::RevokeOutcome;
 pub use tokens::{AuthMethod, REFRESH_MARGIN_SECS, TokenSet, now_secs};
 
 #[cfg(test)]

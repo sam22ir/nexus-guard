@@ -38,6 +38,7 @@ pub fn run_server() -> Result<(), String> {
             KeyringSecretStore::new(),
             provider,
         )
+        .with_added_services()
         .with_refresher(refresher),
     );
     let url = access.url();

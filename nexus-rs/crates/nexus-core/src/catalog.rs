@@ -4,7 +4,7 @@
 //! The file is bundled with `include_str!`, so the crate has no path dependency on the
 //! rest of the repository.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -156,6 +156,35 @@ pub fn normalize_service(raw: &str) -> String {
     raw.trim().to_lowercase()
 }
 
+/// `scheme://host:port` of a URL, lowercase.
+fn origin_of(url: &Url) -> String {
+    format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str().unwrap_or("").to_ascii_lowercase(),
+        url.port_or_known_default().unwrap_or(0)
+    )
+}
+
+/// Is `advertised` (the `resource` a sign-in was made for) this service? Same scheme, host
+/// and port, and a path that is this service's path or a parent of it
+/// (`https://mcp.example.com` covers `https://mcp.example.com/mcp`). The query is ignored.
+///
+/// One rule for two places: `nexus-auth` applies it when a service's metadata names its
+/// resource at sign-in, and the gateway applies it before every call, so a saved sign-in
+/// is never sent to an address other than the one it was made for.
+pub fn resource_matches(service: &Url, advertised: &str) -> bool {
+    let Ok(advertised) = Url::parse(advertised.trim()) else {
+        return false;
+    };
+    if advertised.fragment().is_some() || origin_of(&advertised) != origin_of(service) {
+        return false;
+    }
+    let theirs = advertised.path().trim_end_matches('/');
+    let ours = service.path().trim_end_matches('/');
+    ours == theirs || ours.starts_with(&format!("{theirs}/"))
+}
+
 /// An address Nexus will send a sign-in to: https, normal port, a public-looking host
 /// name, nothing smuggled in the URL. Ported from `isSafeServiceUrl`.
 pub fn is_safe_service_url(raw: &str) -> bool {
@@ -193,6 +222,19 @@ pub fn is_safe_service_url(raw: &str) -> bool {
     .any(|suffix| host.ends_with(suffix))
 }
 
+/// The stricter test for an address a person typed in: [`is_safe_service_url`] plus no query
+/// string (a `?token=` in a stored address would be a secret in a file that holds none) and a
+/// length cap.
+pub fn is_safe_custom_url(raw: &str) -> bool {
+    let raw = raw.trim();
+    raw.chars().count() <= MAX_CUSTOM_URL_CHARS
+        && is_safe_service_url(raw)
+        && Url::parse(raw).is_ok_and(|url| url.query().is_none())
+}
+
+/// The longest address a user-added service may have.
+pub const MAX_CUSTOM_URL_CHARS: usize = 512;
+
 #[derive(Deserialize)]
 struct RawScope {
     label: Option<String>,
@@ -212,6 +254,8 @@ struct RawService {
 #[derive(Debug, Clone)]
 pub struct Catalog {
     services: BTreeMap<String, Service>,
+    /// Ids of the services the user added (every other service ships with Nexus).
+    added: BTreeSet<String>,
 }
 
 impl Catalog {
@@ -267,11 +311,21 @@ impl Catalog {
                 },
             );
         }
-        Catalog { services }
+        Catalog {
+            services,
+            added: BTreeSet::new(),
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&Service> {
         self.services.get(&normalize_service(id))
+    }
+
+    /// Was this service added by the user, rather than shipped with Nexus? An added
+    /// service's address lives in a file a same-user process can edit; a shipped one is
+    /// compiled in.
+    pub fn is_added(&self, id: &str) -> bool {
+        self.added.contains(&normalize_service(id))
     }
 
     /// Every service, in id order.
@@ -281,7 +335,7 @@ impl Catalog {
 
     /// Add a service the user named. A built-in or native service can never be
     /// redefined. With no address the service is display-only and every call blocks;
-    /// an unsafe address is refused rather than stored.
+    /// an unsafe address (see [`is_safe_custom_url`]) is refused rather than stored.
     pub fn add_custom(
         &mut self,
         id: &str,
@@ -306,7 +360,7 @@ impl Catalog {
         }
         let kind = match mcp_url {
             None => ServiceKind::NoAddress,
-            Some(url) if is_safe_service_url(url) => ServiceKind::Remote {
+            Some(url) if is_safe_custom_url(url) => ServiceKind::Remote {
                 mcp_url: url.trim().to_string(),
             },
             Some(_) => return Err(CatalogError::UnsafeUrl),
@@ -316,6 +370,7 @@ impl Catalog {
         } else {
             name.trim().to_string()
         };
+        self.added.insert(id.clone());
         self.services.insert(
             id.clone(),
             Service {

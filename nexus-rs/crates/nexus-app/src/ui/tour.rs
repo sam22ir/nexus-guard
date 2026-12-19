@@ -92,6 +92,27 @@ impl Tour {
                     m(Msg::SelectService("supabase".to_string())),
                 ],
             ));
+            steps.push(step(
+                "add-service-form",
+                t,
+                300,
+                vec![
+                    m(Msg::OpenAddService),
+                    m(Msg::ServiceNameInput("Acme Tools".to_string())),
+                    m(Msg::ServiceUrlInput("https://mcp.acme.io/mcp".to_string())),
+                ],
+            ));
+            steps.push(step(
+                "service-added",
+                t,
+                900,
+                vec![m(Msg::AddServiceSubmit)],
+            ));
+            // No accounts, so removing it needs no question and the next theme starts clean.
+            steps.push(silent(vec![
+                m(Msg::AskRemoveService("acme-tools".to_string())),
+                m(Msg::SelectService("supabase".to_string())),
+            ]));
             steps.push(step("add-account-form", t, 300, add("supabase", "Staging")));
             steps.push(step(
                 "add-account-waiting",

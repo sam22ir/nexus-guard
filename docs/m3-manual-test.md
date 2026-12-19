@@ -28,6 +28,7 @@ Pick one service that supports dynamic client registration. Linear (`https://mcp
 2. The harness prints an address and waits. Open it in a browser and approve.
 3. The browser lands on a plain Nexus page ("Nexus received the sign-in. You can close this tab and go back to Nexus."). The page must not show the code or state, and the address bar will show `http://127.0.0.1:<port>/oauth/callback?...`.
 4. The harness prints `Signed in: linear/work (id acc_...)` and a token line: expiry, `refresh token: yes|no`, scope, token endpoint.
+5. **Note which scopes were requested at sign-in.** Write down, for each service you try, the `scope=` in the address from step 2 (what Nexus asked for) and the `scope` in the token line (what the provider granted), and compare them with the service's own consent page. Keep both with the service's name in your notes (and in `docs/v1-rust-plan.md` if a service surprises you). Every scope must be a read scope; a write word in either one is a bug in `read_scopes` (`nexus-auth/src/discovery.rs`), not something to accept.
 
 Look for:
 
@@ -39,9 +40,9 @@ Look for:
 | `refresh token: no` | acceptable only if the service never issues one (Nexus then asks you to sign in again at expiry) | If the service documents refresh tokens, `offline_access` was not requested or not granted |
 | Refused with "address" or "host" text | The service's discovery named an auth server on another host. Nexus refuses that on purpose (every endpoint must be on the issuer's host). Record the service and what it returned; this is the design question noted in the plan, not a crash | |
 
-5. Cancel and deadline: run `m3 sign-in linear second`, open nothing, press Ctrl-C. It must stop within a second and report cancelled. Then try the address in a browser: the loopback page must be gone (connection refused).
-6. Strays: run it again, and while it waits open `http://127.0.0.1:<port>/` and `http://127.0.0.1:<port>/oauth/callback?code=x&state=y` in a browser. Both must show an error page ("Not found." and "This is not the sign-in Nexus is waiting for.") and the harness must keep waiting. Then complete the real sign-in.
-7. Replay: after step 4 completes, reload the callback address from the browser history. The connection must be refused.
+6. Cancel and deadline: run `m3 sign-in linear second`, open nothing, press Ctrl-C. It must stop within a second and report cancelled. Then try the address in a browser: the loopback page must be gone (connection refused).
+7. Strays: run it again, and while it waits open `http://127.0.0.1:<port>/` and `http://127.0.0.1:<port>/oauth/callback?code=x&state=y` in a browser. Both must show an error page ("Not found." and "This is not the sign-in Nexus is waiting for.") and the harness must keep waiting. Then complete the real sign-in.
+8. Replay: after step 4 completes, reload the callback address from the browser history. The connection must be refused.
 
 ## B. GitHub device code
 
@@ -107,7 +108,18 @@ m3 remove supabase personal
 rm -rf /tmp/nexus-m3
 ```
 
-Then revoke each app at the provider (GitHub: Settings, Applications, Authorized GitHub Apps; Supabase: Account, Authorized apps; the service's own connected-apps page). `remove` deletes the local keychain entry but cannot revoke at the provider.
+Then revoke each app at the provider (GitHub: Settings, Applications, Authorized GitHub Apps; Supabase: Account, Authorized apps; the service's own connected-apps page). The harness's `remove` deletes the local keychain entry but does not ask the provider to revoke; the panel's Remove does (next section).
+
+## G. Revoke at the provider, from the panel
+
+The harness's keychain is not the panel's, so this runs in the real panel (`cargo run -p nexus-app`), with a throwaway account on each service you try. Nothing has been run against a real provider yet: only fakes (`nexus-auth/tests/revoke.rs`).
+
+1. Add an account to a service whose sign-in advertises a revocation address (any of the 24 that does; the panel does not say which, so try more than one). Before removing it, open the service's connected-apps page and confirm Nexus is listed.
+2. Press Remove on that account and confirm. The account must disappear from the list at once, and the notice must say "Asking <service> to revoke it too…", then one of: "<service> revoked it too", "has no way to revoke it from here", "did not answer in time", or "from this computer only".
+3. Open the connected-apps page again. After "revoked it too" Nexus must be gone from it. After any other answer it may still be listed: say so in your notes and revoke it by hand.
+4. GitHub: remove a GitHub account. The notice must say how to revoke it at GitHub and offer an "Open GitHub" button that opens `https://github.com/settings/apps/authorized`; Nexus must still be listed there until you revoke it by hand. Supabase: the notice must say it has no way to revoke from here (its metadata lists no revocation endpoint; checked 2026-12-19).
+5. Take the network down (or point the service at an address that never answers) and remove an account. The account must still go at once, and the notice must say the provider did not answer, within about five seconds.
+6. Confirm nothing in the panel, the terminal output or `audit.jsonl` shows a token.
 
 ## What a passing run proves, and what it does not
 

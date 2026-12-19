@@ -23,6 +23,10 @@ pub(crate) struct Discovery {
     pub authorization_endpoint: Url,
     pub token_endpoint: Url,
     pub registration_endpoint: Url,
+    /// RFC 7009, when the server advertises one that passes the same checks as the others.
+    /// An advertised address that fails them is dropped, not an error: signing in does not
+    /// need it, so it only means "revoking is not offered".
+    pub revocation_endpoint: Option<Url>,
     /// Space-separated; empty means ask for none.
     pub scope: String,
     pub auth_method: AuthMethod,
@@ -146,6 +150,9 @@ impl AuthClient {
             authorization_endpoint: authorization,
             token_endpoint: token,
             registration_endpoint: registration,
+            // Checked 2026-12-19: api.supabase.com's authorization-server metadata does not
+            // advertise a revocation endpoint, so Supabase has none here either.
+            revocation_endpoint: None,
             scope: fixed.scope.clone(),
             auth_method: AuthMethod::None,
         })
@@ -306,11 +313,21 @@ impl AuthClient {
                     .and_then(|m| m.get("scopes_supported")),
             );
         }
+        let revocation_endpoint = meta
+            .get("revocation_endpoint")
+            .and_then(Value::as_str)
+            .and_then(|raw| self.policy().check("revocation address", raw).ok())
+            .filter(|url| {
+                self.policy()
+                    .check_same_host("revocation address", url, &issuer)
+                    .is_ok()
+            });
         Ok(Discovery {
             resource,
             authorization_endpoint: authorization,
             token_endpoint: token,
             registration_endpoint: registration,
+            revocation_endpoint,
             scope: read_scopes(&scopes).join(" "),
             auth_method,
         })
@@ -372,6 +389,7 @@ impl AuthClient {
     ) -> TokenContext {
         TokenContext {
             token_endpoint: d.token_endpoint.to_string(),
+            revocation_endpoint: d.revocation_endpoint.as_ref().map(Url::to_string),
             client_id,
             client_secret,
             auth_method: d.auth_method,

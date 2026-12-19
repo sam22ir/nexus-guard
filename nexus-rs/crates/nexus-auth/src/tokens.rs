@@ -5,8 +5,8 @@
 //!
 //! ```json
 //! {"access_token":"…","refresh_token":"…","expires_at":1760000000,
-//!  "token_endpoint":"https://…","client_id":"…","auth_method":"none",
-//!  "resource":"https://…","scope":"…"}
+//!  "token_endpoint":"https://…","revocation_endpoint":"https://…","client_id":"…",
+//!  "auth_method":"none","resource":"https://…","scope":"…"}
 //! ```
 //!
 //! The snake_case names are what `nexus-mcp`'s `bearer_token` reads. `TokenSet` has no
@@ -64,6 +64,10 @@ pub struct TokenSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<u64>,
     token_endpoint: String,
+    /// RFC 7009 revocation address from the service's metadata, kept so removing the
+    /// account can ask the provider to revoke. Checked again before it is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revocation_endpoint: Option<String>,
     client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_secret: Option<String>,
@@ -80,6 +84,7 @@ pub struct TokenSet {
 #[derive(Clone)]
 pub(crate) struct TokenContext {
     pub token_endpoint: String,
+    pub revocation_endpoint: Option<String>,
     pub client_id: String,
     pub client_secret: Option<String>,
     pub auth_method: AuthMethod,
@@ -116,6 +121,10 @@ impl TokenSet {
         &self.token_endpoint
     }
 
+    pub fn revocation_endpoint(&self) -> Option<&str> {
+        self.revocation_endpoint.as_deref()
+    }
+
     pub fn can_refresh(&self) -> bool {
         self.refresh_token.is_some()
     }
@@ -132,9 +141,14 @@ impl TokenSet {
         self.refresh_token.as_deref()
     }
 
+    pub(crate) fn access_token(&self) -> &str {
+        &self.access_token
+    }
+
     pub(crate) fn context(&self) -> TokenContext {
         TokenContext {
             token_endpoint: self.token_endpoint.clone(),
+            revocation_endpoint: self.revocation_endpoint.clone(),
             client_id: self.client_id.clone(),
             client_secret: self.client_secret.clone(),
             auth_method: self.auth_method,
@@ -248,6 +262,7 @@ pub(crate) fn parse_token_response(
         refresh_token,
         expires_at,
         token_endpoint: ctx.token_endpoint.clone(),
+        revocation_endpoint: ctx.revocation_endpoint.clone(),
         client_id: ctx.client_id.clone(),
         client_secret: ctx.client_secret.clone(),
         auth_method: ctx.auth_method,

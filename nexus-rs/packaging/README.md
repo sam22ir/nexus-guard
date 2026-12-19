@@ -8,9 +8,9 @@ One program, `nexus` (`nexus.exe` on Windows). With no arguments it opens the co
 
 | System | Bundle | Notes |
 |---|---|---|
-| Linux | `nexus-guard-<version>-linux-<arch>.tar.gz` with `nexus`, `nexus-guard.desktop`, `README.txt` | Needs `libsecret` (the keychain) and a Secret Service such as GNOME Keyring or KWallet running. |
-| macOS | `nexus-guard-<version>-macos-<arch>.tar.gz` with `Nexus Guard.app` (`Contents/MacOS/nexus`, `Info.plist`) | Unsigned, so Gatekeeper asks the person to allow it. |
-| Windows | `nexus-guard-<version>-windows-x64.zip` with `nexus.exe`, `README.txt` | Unsigned, so SmartScreen warns. |
+| Linux | `nexus-guard-<version>-linux-<arch>.tar.gz` with `nexus`, `nexus-guard.desktop`, `icons/hicolor/` (the launcher icon), `README.txt` | Needs `libsecret` (the keychain) and a Secret Service such as GNOME Keyring or KWallet running. |
+| macOS | `nexus-guard-<version>-macos-<arch>.tar.gz` with `Nexus Guard.app` (`Contents/MacOS/nexus`, `Contents/Resources/icon.icns`, `Info.plist`) | Unsigned, so Gatekeeper asks the person to allow it. |
+| Windows | `nexus-guard-<version>-windows-x64.zip` with `nexus.exe`, `README.txt` | Unsigned, so SmartScreen warns. The icon is inside `nexus.exe` (a resource added by `crates/nexus-app/build.rs`). |
 
 The login service points at the program's own path (`current_exe`). If the bundle is moved, Settings shows "Use this copy", which rewrites the service for the new place.
 

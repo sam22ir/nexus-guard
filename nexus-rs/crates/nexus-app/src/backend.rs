@@ -12,16 +12,18 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nexus_auth::{AccountTarget, AuthError, CancelHandle, SignInKind, sign_in_kind};
+use nexus_auth::{AccountTarget, AuthError, CancelHandle, RevokeOutcome, SignInKind, sign_in_kind};
 use nexus_core::accounts::{Account, AccountStore, StoreError};
 use nexus_core::audit::{AuditEntry, AuditLog, DEFAULT_MAX_BYTES};
-use nexus_core::catalog::{Catalog, ServiceKind};
+use nexus_core::catalog::{Catalog, Service, ServiceKind, normalize_service};
 use nexus_core::config_dir::ConfigPaths;
+use nexus_core::custom_services::{self, CatalogSource};
 use nexus_core::policy::Mode;
-use nexus_core::secrets::SecretStore;
+use nexus_core::secrets::{Secret, SecretStore, secret_key};
 
 use nexus_mcp::local::LocalAccess;
 
@@ -29,8 +31,8 @@ use crate::agents::{AgentEnv, AgentId, ConnState, Connection, DetectedAgent, det
 use crate::connect::{self, Action, ConnectError, EntryState, Replace, Target};
 use crate::model::{
     AUDIT_LIMIT, AgentChange, AgentFailure, AgentReport, AttemptInfo, ChangeKind, Effect,
-    FailureKind, Msg, ResetReport, ServiceAction, ServiceInfo, ServiceReport, SignInFailure,
-    SignInHow,
+    FailureKind, Msg, ResetReport, Revocation, RevokeResult, ServiceAction, ServiceInfo,
+    ServiceRemoval, ServiceReport, ServicesLoaded, SignInFailure, SignInHow,
 };
 use crate::prefs::{self, Prefs};
 use crate::server::{self, ServerStatus};
@@ -71,12 +73,32 @@ impl LinkOpener for SystemOpener {
 pub trait Backend: Send + Sync + 'static {
     fn now_secs(&self) -> u64;
     fn config_dir(&self) -> PathBuf;
-    fn services(&self) -> Vec<ServiceInfo>;
+    fn services(&self) -> Vec<ServiceInfo> {
+        self.load_services().services
+    }
+    /// The services as they are now (the file of added services is read again), and why
+    /// the user's own were left out, if they were.
+    fn load_services(&self) -> ServicesLoaded;
+    /// Add a service by name and address. Returns it as the list shows it.
+    fn add_service(&self, name: &str, url: &str) -> Result<ServiceInfo, String>;
+    /// Remove an added service: its accounts first (each with its keychain entry), then
+    /// the service itself.
+    fn remove_service(&self, id: &str) -> ServiceRemoval;
     fn load_prefs(&self) -> Prefs;
     fn save_prefs(&self, prefs: &Prefs) -> Result<(), String>;
     fn load_accounts(&self) -> Result<Vec<Account>, String>;
     fn set_mode(&self, service: &str, label: &str, mode: Mode) -> Result<(), String>;
-    fn remove_account(&self, service: &str, label: &str) -> Result<(), String>;
+    /// Remove an account and its keychain entry, and keep the saved sign-in in memory so the
+    /// provider can be asked to revoke it. Removing never waits on a provider: the answer
+    /// is a ticket for [`Backend::revoke`], or what is already settled.
+    fn remove_account(&self, service: &str, label: &str) -> Result<Revocation, String>;
+    /// Ask the provider to revoke the sign-ins held under the tickets in `accounts`, and give
+    /// an answer for every account (a settled one is passed through). Best effort, one short
+    /// try each, never an error.
+    fn revoke(
+        self: Arc<Self>,
+        accounts: Vec<(String, Revocation)>,
+    ) -> Fut<Vec<(String, RevokeResult)>>;
     fn read_audit(&self) -> Vec<AuditEntry>;
     fn server_status(&self) -> ServerStatus;
     fn detect_agents(&self) -> Vec<DetectedAgent>;
@@ -123,6 +145,35 @@ pub async fn run_effect(backend: Arc<dyn Backend>, effect: Effect) -> Option<Msg
                 .await
                 .unwrap_or_else(|| Err(BROKEN.to_string()));
             Some(Msg::AccountsLoaded(result))
+        }
+        Effect::LoadServices => {
+            let loaded = blocking(&backend, |b| b.load_services()).await;
+            loaded.map(Msg::ServicesLoaded)
+        }
+        Effect::AddService { name, url } => {
+            let result = blocking(&backend, move |b| b.add_service(&name, &url))
+                .await
+                .unwrap_or_else(|| Err(BROKEN.to_string()));
+            Some(Msg::ServiceAdded(result))
+        }
+        Effect::RemoveService { id } => {
+            let name = backend
+                .services()
+                .into_iter()
+                .find(|s| s.id == id)
+                .map_or_else(|| id.clone(), |s| s.name);
+            let (i, n) = (id.clone(), name.clone());
+            let result = blocking(&backend, move |b| b.remove_service(&i))
+                .await
+                .unwrap_or_else(|| ServiceRemoval {
+                    error: Some(BROKEN.to_string()),
+                    ..ServiceRemoval::default()
+                });
+            Some(Msg::ServiceRemoved {
+                id,
+                name: n,
+                result,
+            })
         }
         Effect::LoadAudit => {
             let entries = blocking(&backend, |b| b.read_audit()).await;
@@ -186,6 +237,16 @@ pub async fn run_effect(backend: Arc<dyn Backend>, effect: Effect) -> Option<Msg
                 service,
                 label,
                 result,
+            })
+        }
+        Effect::Revoke {
+            service_name,
+            accounts,
+        } => {
+            let results = backend.revoke(accounts).await;
+            Some(Msg::Revoked {
+                service_name,
+                results,
             })
         }
         Effect::BeginSignIn {
@@ -274,7 +335,8 @@ pub struct Parts {
 
 pub struct RealBackend {
     paths: ConfigPaths,
-    catalog: Catalog,
+    /// Built-in services plus `added-services.json`, read again on every use.
+    catalog: CatalogSource,
     secrets: Arc<dyn SecretStore>,
     signin: Arc<dyn SignInDriver>,
     opener: Arc<dyn LinkOpener>,
@@ -286,13 +348,17 @@ pub struct RealBackend {
     fetcher: Arc<dyn Fetcher>,
     github_ready: bool,
     attempts: Mutex<HashMap<u64, Pending>>,
+    /// Saved sign-ins of accounts just removed, waiting to be sent to their provider for
+    /// revocation. In memory only, never in a message or an effect, gone once used.
+    revocable: Mutex<HashMap<u64, (Service, Secret)>>,
+    next_ticket: AtomicU64,
 }
 
 impl RealBackend {
     pub fn new(parts: Parts) -> RealBackend {
         RealBackend {
+            catalog: CatalogSource::with_custom(parts.paths.clone()),
             paths: parts.paths,
-            catalog: Catalog::builtin(),
             secrets: parts.secrets,
             signin: parts.signin,
             opener: parts.opener,
@@ -304,6 +370,57 @@ impl RealBackend {
             fetcher: parts.fetcher,
             github_ready: parts.github_ready,
             attempts: Mutex::new(HashMap::new()),
+            revocable: Mutex::new(HashMap::new()),
+            next_ticket: AtomicU64::new(1),
+        }
+    }
+
+    fn revocable(&self) -> std::sync::MutexGuard<'_, HashMap<u64, (Service, Secret)>> {
+        self.revocable
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Remove one account, deleting its keychain entry first (if the keychain refuses, the
+    /// account stays and nothing else happens). What the keychain held is read before it is
+    /// deleted, so the provider can be asked to revoke it afterwards.
+    fn remove_one(
+        &self,
+        store: &mut AccountStore,
+        service: &str,
+        label: &str,
+    ) -> Result<Revocation, StoreError> {
+        let wanted = label.trim().to_lowercase();
+        let saved = store
+            .accounts()
+            .iter()
+            .find(|a| a.service == service && a.label.to_lowercase() == wanted)
+            .and_then(|a| {
+                self.secrets
+                    .get(&secret_key(&a.service, &a.id))
+                    .ok()
+                    .flatten()
+            });
+        store.remove(&*self.secrets, service, label)?;
+        Ok(self.revocation_of(service, saved))
+    }
+
+    /// What can be done about the provider's copy of a sign-in that was just deleted here.
+    fn revocation_of(&self, service: &str, saved: Option<Secret>) -> Revocation {
+        // GitHub's revoke calls need the app's client secret; a public device-flow client has
+        // none, and Nexus does not embed one. The user does it on github.com.
+        if service == "github" {
+            return Revocation::Settled(RevokeResult::GithubManual);
+        }
+        let known = self.catalog.current().get(service).cloned();
+        match (saved, known) {
+            (Some(secret), Some(found)) => {
+                let ticket = self.next_ticket.fetch_add(1, Ordering::SeqCst);
+                self.revocable().insert(ticket, (found, secret));
+                Revocation::Ask(ticket)
+            }
+            // No readable sign-in, or a service that is no longer known: nothing to send.
+            _ => Revocation::Settled(RevokeResult::OnlyHere),
         }
     }
 
@@ -431,8 +548,10 @@ impl Backend for RealBackend {
         self.paths.dir()
     }
 
-    fn services(&self) -> Vec<ServiceInfo> {
-        self.catalog
+    fn load_services(&self) -> ServicesLoaded {
+        let (catalog, problem) = self.catalog.reload();
+        let built_in = Catalog::builtin();
+        let services = catalog
             .services()
             .map(|service| {
                 let how = match sign_in_kind(service) {
@@ -457,9 +576,74 @@ impl Backend for RealBackend {
                     how,
                     host: service.upstream_url().and_then(host_of),
                     unavailable,
+                    custom: built_in.get(&service.id).is_none(),
                 }
             })
-            .collect()
+            .collect();
+        ServicesLoaded {
+            services,
+            problem: problem.map(|e| e.to_string()),
+        }
+    }
+
+    fn add_service(&self, name: &str, url: &str) -> Result<ServiceInfo, String> {
+        let added = custom_services::add(&self.paths, name, url).map_err(|e| e.to_string())?;
+        self.load_services()
+            .services
+            .into_iter()
+            .find(|s| s.id == added.id)
+            .ok_or_else(|| "The service was saved but could not be read back.".to_string())
+    }
+
+    fn remove_service(&self, id: &str) -> ServiceRemoval {
+        let mut removal = ServiceRemoval::default();
+        let id = normalize_service(id);
+        // Only a service the user added can be removed.
+        match custom_services::load(&self.paths) {
+            Ok(list) if list.iter().any(|s| s.id == id) => {}
+            Ok(_) => {
+                removal.error = Some("That service is not one you added.".to_string());
+                return removal;
+            }
+            Err(e) => {
+                removal.error = Some(e.to_string());
+                return removal;
+            }
+        }
+        // Accounts first: a keychain that refuses stops here, with the service still listed.
+        let mut store = match self.store() {
+            Ok(store) => store,
+            Err(e) => {
+                removal.error = Some(e);
+                return removal;
+            }
+        };
+        let labels: Vec<String> = store
+            .accounts()
+            .iter()
+            .filter(|a| a.service == id)
+            .map(|a| a.label.clone())
+            .collect();
+        for label in labels {
+            match self.remove_one(&mut store, &id, &label) {
+                Ok(revocation) => {
+                    removal.revocations.push((label.clone(), revocation));
+                    removal.removed_accounts.push(label);
+                }
+                Err(e) => {
+                    removal.error = Some(format!(
+                        "Could not remove the account {label}: {}",
+                        store_text(e)
+                    ));
+                    return removal;
+                }
+            }
+        }
+        match custom_services::remove(&self.paths, &id) {
+            Ok(_) => removal.entry_removed = true,
+            Err(e) => removal.error = Some(e.to_string()),
+        }
+        removal
     }
 
     fn load_prefs(&self) -> Prefs {
@@ -480,11 +664,43 @@ impl Backend for RealBackend {
             .map_err(store_text)
     }
 
-    fn remove_account(&self, service: &str, label: &str) -> Result<(), String> {
-        self.store()?
-            .remove(&*self.secrets, service, label)
-            .map(|_| ())
+    fn remove_account(&self, service: &str, label: &str) -> Result<Revocation, String> {
+        let service = normalize_service(service);
+        let mut store = self.store()?;
+        self.remove_one(&mut store, &service, label)
             .map_err(store_text)
+    }
+
+    fn revoke(
+        self: Arc<Self>,
+        accounts: Vec<(String, Revocation)>,
+    ) -> Fut<Vec<(String, RevokeResult)>> {
+        Box::pin(async move {
+            let mut results = Vec::new();
+            // One at a time: each has its own short limit, and the accounts are already
+            // gone, so nothing waits on this but the notice.
+            for (label, revocation) in accounts {
+                let result = match revocation {
+                    Revocation::Settled(result) => result,
+                    Revocation::Ask(ticket) => {
+                        let held = self.revocable().remove(&ticket);
+                        match held {
+                            None => RevokeResult::OnlyHere,
+                            Some((service, record)) => {
+                                match self.signin.revoke(service, record).await {
+                                    RevokeOutcome::Revoked => RevokeResult::Revoked,
+                                    RevokeOutcome::NotOffered => RevokeResult::NotOffered,
+                                    RevokeOutcome::NoAnswer => RevokeResult::NoAnswer,
+                                    RevokeOutcome::Refused => RevokeResult::OnlyHere,
+                                }
+                            }
+                        }
+                    }
+                };
+                results.push((label, result));
+            }
+            results
+        })
     }
 
     fn read_audit(&self) -> Vec<AuditEntry> {
@@ -679,7 +895,8 @@ impl Backend for RealBackend {
         existing: bool,
     ) -> Fut<Result<AttemptInfo, String>> {
         Box::pin(async move {
-            let Some(found) = self.catalog.get(&service).cloned() else {
+            let catalog = self.catalog.current();
+            let Some(found) = catalog.get(&service).cloned() else {
                 return Err("Nexus does not know that service.".to_string());
             };
             // Find a taken or invalid name before sending the user to a browser.
@@ -695,7 +912,7 @@ impl Backend for RealBackend {
                 }
             } else {
                 store
-                    .check_new(&self.catalog, &found.id, &label)
+                    .check_new(&catalog, &found.id, &label)
                     .map_err(store_text)?;
             }
             let attempt = self.signin.begin(found).await.map_err(|e| e.to_string())?;
@@ -738,7 +955,7 @@ impl Backend for RealBackend {
                 } else {
                     AccountTarget::New { label: &label }
                 };
-                completed.save(&mut store, &this.catalog, &*this.secrets, target)
+                completed.save(&mut store, &this.catalog.current(), &*this.secrets, target)
             })
             .await;
             match saved {

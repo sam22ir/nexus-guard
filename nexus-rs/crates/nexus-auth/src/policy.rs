@@ -117,15 +117,8 @@ pub fn resource_url(upstream: &str) -> Result<Url, AuthError> {
 /// scheme, host and port, and a path that is this service's path or a parent of it
 /// (`https://mcp.example.com` covers `https://mcp.example.com/mcp`). The query is ignored.
 pub fn resource_matches(service: &Url, advertised: &str) -> bool {
-    let Ok(advertised) = Url::parse(advertised.trim()) else {
-        return false;
-    };
-    if advertised.fragment().is_some() || origin_of(&advertised) != origin_of(service) {
-        return false;
-    }
-    let theirs = advertised.path().trim_end_matches('/');
-    let ours = service.path().trim_end_matches('/');
-    ours == theirs || ours.starts_with(&format!("{theirs}/"))
+    // The rule lives in `nexus-core` so the gateway can apply the same one before a call.
+    nexus_core::catalog::resource_matches(service, advertised)
 }
 
 /// The `resource_metadata="…"` address in a `WWW-Authenticate` challenge.

@@ -165,6 +165,15 @@ impl Fixture {
     }
 
     pub fn with_catalog(catalog: Catalog, seeds: &[Seed]) -> Self {
+        Self::build(catalog, seeds, false)
+    }
+
+    /// A gateway that re-reads `added-services.json` on every call, as `nexus serve` does.
+    pub fn watching_added_services(seeds: &[Seed]) -> Self {
+        Self::build(Catalog::builtin(), seeds, true)
+    }
+
+    fn build(catalog: Catalog, seeds: &[Seed], watch: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = ConfigPaths::new(dir.path().join("nexus-guard"));
         let events: Events = Arc::default();
@@ -198,6 +207,11 @@ impl Fixture {
             events: events.clone(),
         };
         let gateway = Gateway::new(paths.clone(), catalog, spy, provider);
+        let gateway = if watch {
+            gateway.with_added_services()
+        } else {
+            gateway
+        };
         Fixture {
             dir,
             paths,

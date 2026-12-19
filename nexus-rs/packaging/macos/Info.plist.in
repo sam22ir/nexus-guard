@@ -10,6 +10,8 @@
   <string>com.nexusguard.app</string>
   <key>CFBundleExecutable</key>
   <string>nexus</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
