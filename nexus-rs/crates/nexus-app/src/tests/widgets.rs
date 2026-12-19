@@ -8,11 +8,12 @@ use nexus_core::accounts::Account;
 use nexus_core::audit::AuditEntry;
 use nexus_core::policy::{Mode, Verdict};
 
-use crate::agents::{AgentId, DetectedAgent};
+use crate::agents::{AgentId, Connection, DetectedAgent};
 use crate::hidden::Hidden;
 use crate::model::*;
 use crate::prefs::Prefs;
 use crate::server::ServerStatus;
+use crate::service::ServiceState;
 use crate::ui::style;
 use crate::ui::view::{self, ADD_LABEL_ID};
 
@@ -30,7 +31,7 @@ fn service(id: &str, name: &str, how: SignInHow) -> ServiceInfo {
 
 fn model() -> Model {
     let mut m = Model::new(
-        "/home/test/.config/nexus-guard".to_string(),
+        "/home/test/.config/nexus-guard/v1".to_string(),
         vec![
             service("supabase", "Supabase", SignInHow::Browser),
             service("github", "GitHub", SignInHow::DeviceCode),
@@ -290,6 +291,7 @@ fn long_log(n: usize) -> Vec<AuditEntry> {
             operation: format!("operation_number_{i}"),
             decision: if i % 3 == 0 { Verdict::Block } else { Verdict::Allow },
             reason: format!("Reason number {i}: this is a long explanation of why the call was decided the way it was, so it needs the whole width of the detail box to be read in full."),
+            check: false,
         })
         .collect()
 }
@@ -394,6 +396,7 @@ fn the_access_token_is_masked_and_never_drawn_as_text() {
             id: AgentId::ClaudeCode,
             installed: true,
             found: "x".to_string(),
+            connection: Connection::unknown(),
         }]),
         NOW,
     );
@@ -461,4 +464,305 @@ fn the_theme_buttons_pick_a_theme() {
     sim.click("Copy path").unwrap();
     assert!(matches!(messages(sim).as_slice(), [Msg::CopyConfigPath]));
     let _ = Theme::Light;
+}
+
+fn running(m: &mut Model) {
+    update(
+        m,
+        Msg::ServerLoaded(ServerStatus::Running {
+            port: 20123,
+            token: Hidden::new("ab".repeat(32)),
+        }),
+        NOW,
+    );
+}
+
+fn with_agent(m: &mut Model, state: crate::agents::ConnState) {
+    update(
+        m,
+        Msg::AgentsLoaded(vec![DetectedAgent {
+            id: AgentId::ClaudeCode,
+            installed: true,
+            found: "`claude` is on your PATH".to_string(),
+            connection: Connection {
+                file: "/home/test/.claude.json".to_string(),
+                state,
+                project_entries: 0,
+                project_folders: Vec::new(),
+            },
+        }]),
+        NOW,
+    );
+}
+
+#[test]
+fn a_notice_does_not_move_the_page_under_it() {
+    for (screen, anchor) in [(Screen::Agents, "Refresh"), (Screen::Settings, "Reset")] {
+        let mut m = model();
+        update(&mut m, Msg::Navigate(screen), NOW);
+        let top = |m: &Model| {
+            let mut sim = drawn(m);
+            sim.find(anchor)
+                .unwrap_or_else(|_| panic!("{anchor} is on {screen:?}"))
+                .visible_bounds()
+                .unwrap()
+        };
+        let before = top(&m);
+        update(
+            &mut m,
+            Msg::LinkFailed("Could not open the browser.".to_string()),
+            NOW,
+        );
+        assert!(m.notice.is_some());
+        let mut sim = drawn(&m);
+        assert!(
+            sim.find("Could not open the browser.").is_ok(),
+            "the notice is drawn"
+        );
+        assert_eq!(top(&m), before, "{screen:?} moved when a notice appeared");
+    }
+}
+
+#[test]
+fn the_agents_screen_offers_to_set_up_the_server_and_connect_without_a_terminal() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    update(&mut m, Msg::ServiceLoaded(ServiceState::NotRegistered), NOW);
+    with_agent(&mut m, crate::agents::ConnState::NotConnected);
+    let mut sim = drawn(&m);
+    sim.click("Set up the Nexus server").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ServiceDo(ServiceAction::SetUp)]
+    ));
+
+    running(&mut m);
+    update(
+        &mut m,
+        Msg::ServiceLoaded(ServiceState::Registered {
+            running: true,
+            up_to_date: true,
+        }),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    sim.click("Connect").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ConnectAgent(AgentId::ClaudeCode)]
+    ));
+    let mut sim = drawn(&m);
+    sim.click("Stop").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ServiceDo(ServiceAction::Stop)]
+    ));
+}
+
+#[test]
+fn a_busy_service_button_says_so_and_does_nothing() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    update(&mut m, Msg::ServiceLoaded(ServiceState::NotRegistered), NOW);
+    update(&mut m, Msg::ServiceDo(ServiceAction::SetUp), NOW);
+    let mut sim = drawn(&m);
+    assert!(sim.find("Working…").is_ok());
+    let _ = sim.click("Working…");
+    assert!(messages(sim).is_empty(), "a disabled button sends nothing");
+}
+
+#[test]
+fn an_agent_with_another_nexus_entry_asks_before_replacing_it() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    with_agent(
+        &mut m,
+        crate::agents::ConnState::Elsewhere {
+            what: "http://127.0.0.1:3939/mcp".to_string(),
+        },
+    );
+    let mut sim = drawn(&m);
+    sim.click("Replace…").unwrap();
+    let msgs = messages(sim);
+    assert!(matches!(
+        msgs.as_slice(),
+        [Msg::ConnectAgent(AgentId::ClaudeCode)]
+    ));
+    for msg in msgs {
+        update(&mut m, msg, NOW);
+    }
+    let mut sim = drawn(&m);
+    assert!(sim.find("Replace the nexus server in Claude Code?").is_ok());
+    sim.click("Replace it").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::ConfirmReplace]));
+    let mut sim = drawn(&m);
+    sim.click("Cancel").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CloseDialog]));
+}
+
+#[test]
+fn a_connected_agent_can_be_disconnected() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    with_agent(&mut m, crate::agents::ConnState::Connected);
+    let mut sim = drawn(&m);
+    assert!(sim.find("Connected").is_ok());
+    sim.click("Disconnect").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::DisconnectAgent(AgentId::ClaudeCode)]
+    ));
+}
+
+#[test]
+fn nothing_the_user_reads_tells_them_to_use_a_terminal() {
+    // The panel does these things itself now. Scan the text the user can read, not the
+    // comments around it.
+    for (name, source) in [
+        ("view.rs", include_str!("../ui/view.rs")),
+        ("model.rs", include_str!("../model.rs")),
+        ("backend.rs", include_str!("../backend.rs")),
+        ("service.rs", include_str!("../service.rs")),
+        ("connect.rs", include_str!("../connect.rs")),
+        ("update.rs", include_str!("../update.rs")),
+    ] {
+        for (n, line) in source.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let lower = line.to_lowercase();
+            if !lower.contains('"') {
+                continue;
+            }
+            // "nexus server" is fine; the command `nexus serve` is not.
+            let command = lower
+                .match_indices("nexus serve")
+                .any(|(at, found)| !lower[at + found.len()..].starts_with('r'));
+            assert!(
+                !lower.contains("terminal") && !command,
+                "{name}:{} mentions a terminal in text the user reads: {line}",
+                n + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn a_check_line_is_marked_as_a_check_and_says_nothing_was_run() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Activity), NOW);
+    let mut log = long_log(2);
+    log[1].check = true;
+    log[1].operation = "request_access".to_string();
+    update(&mut m, Msg::AuditLoaded(log), NOW);
+    {
+        let mut sim = drawn(&m);
+        assert!(sim.find("Checked").is_ok(), "the row says it was a check");
+    }
+    update(&mut m, Msg::SelectAudit(Some(1)), NOW);
+    let mut sim = drawn(&m);
+    assert!(
+        sim.find("claude-code asked whether it may run request_access on supabase (account Work). This was only a check: nothing was run.")
+            .is_ok()
+    );
+}
+
+#[test]
+fn the_updates_card_checks_on_request_and_links_to_a_found_release() {
+    use crate::update::{Release, UpdateCheck};
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Settings), NOW);
+    let mut sim = drawn(&m);
+    sim.click("Check for updates").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CheckUpdates]));
+
+    update(&mut m, Msg::CheckUpdates, NOW);
+    {
+        let mut sim = drawn(&m);
+        assert!(sim.find("Checking…").is_ok());
+        let _ = sim.click("Checking…");
+        assert!(messages(sim).is_empty(), "no second check while one runs");
+    }
+
+    for (result, expected) in [
+        (
+            Ok(UpdateCheck::NotConfigured),
+            "Update checking is not switched on in this build yet: it has no release channel to ask.",
+        ),
+        (Ok(UpdateCheck::UpToDate), "You have the newest version."),
+        (Err("It was ignored.".to_string()), "It was ignored."),
+    ] {
+        update(&mut m, Msg::UpdatesChecked(result), NOW);
+        let mut sim = drawn(&m);
+        assert!(sim.find(expected).is_ok(), "{expected}");
+    }
+
+    update(
+        &mut m,
+        Msg::UpdatesChecked(Ok(UpdateCheck::Available(Release {
+            version: "9.9.9".to_string(),
+            notes: "Faster.".to_string(),
+            page: "https://example.test/9.9.9".to_string(),
+        }))),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    assert!(sim.find("Nexus 9.9.9 is available.").is_ok());
+    sim.click("Open the download page").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::OpenReleasePage]));
+}
+
+#[test]
+fn the_notice_does_not_swallow_clicks_on_the_page_under_it() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    with_agent(&mut m, crate::agents::ConnState::Connected);
+    update(
+        &mut m,
+        Msg::LinkFailed("Could not open the browser.".to_string()),
+        NOW,
+    );
+    for (label, expected) in [
+        ("Refresh", Msg::Refresh),
+        ("Disconnect", Msg::DisconnectAgent(AgentId::ClaudeCode)),
+    ] {
+        let mut sim = drawn(&m);
+        sim.click(label).unwrap();
+        let msgs = messages(sim);
+        assert!(
+            matches!(msgs.as_slice(), [first] if format!("{first:?}") == format!("{expected:?}")),
+            "{label} with a notice showing: {msgs:?}"
+        );
+    }
+    let mut sim = drawn(&m);
+    sim.click("Dismiss").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::DismissNotice]));
+}
+
+#[test]
+fn the_agent_card_names_a_project_folder_that_overrides_nexus() {
+    let mut m = model();
+    update(&mut m, Msg::Navigate(Screen::Agents), NOW);
+    running(&mut m);
+    update(
+        &mut m,
+        Msg::AgentsLoaded(vec![DetectedAgent {
+            id: AgentId::ClaudeCode,
+            installed: true,
+            found: "x".to_string(),
+            connection: Connection {
+                file: "/home/test/.claude.json".to_string(),
+                state: crate::agents::ConnState::Connected,
+                project_entries: 1,
+                project_folders: vec!["/home/test/repo-old".to_string()],
+            },
+        }]),
+        NOW,
+    );
+    let mut sim = drawn(&m);
+    let expected = "1 project has its own nexus entry, and inside that project it takes priority over this one. Nexus never edits project files, so change or remove it yourself. In: /home/test/repo-old.";
+    assert!(sim.find(expected).is_ok());
 }

@@ -4,7 +4,9 @@
 
 use std::path::PathBuf;
 
-use nexus_core::config_dir::{ConfigDirError, ConfigPaths, Platform, config_dir_for, home_dir_for};
+use nexus_core::config_dir::{
+    ConfigDirError, ConfigPaths, OLD_APP_FILES, Platform, config_dir_for, home_dir_for,
+};
 
 fn vars(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
     move |key| {
@@ -21,20 +23,20 @@ fn linux_uses_xdg_config_home_else_dot_config() {
     let dir = |pairs| config_dir_for(Platform::Linux, vars(pairs)).unwrap();
     assert_eq!(
         dir(&[("HOME", "/home/u")]),
-        PathBuf::from("/home/u/.config/nexus-guard")
+        PathBuf::from("/home/u/.config/nexus-guard/v1")
     );
     assert_eq!(
         dir(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "/home/u/cfg")]),
-        PathBuf::from("/home/u/cfg/nexus-guard")
+        PathBuf::from("/home/u/cfg/nexus-guard/v1")
     );
     assert_eq!(
         dir(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "relative")]),
-        PathBuf::from("/home/u/.config/nexus-guard"),
+        PathBuf::from("/home/u/.config/nexus-guard/v1"),
         "a relative XDG path is ignored"
     );
     assert_eq!(
         dir(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "  ")]),
-        PathBuf::from("/home/u/.config/nexus-guard")
+        PathBuf::from("/home/u/.config/nexus-guard/v1")
     );
 }
 
@@ -44,11 +46,11 @@ fn macos_uses_application_support() {
     let dir = |pairs| config_dir_for(Platform::MacOs, vars(pairs)).unwrap();
     assert_eq!(
         dir(&[("HOME", "/Users/u")]),
-        PathBuf::from("/Users/u/Library/Application Support/nexus-guard")
+        PathBuf::from("/Users/u/Library/Application Support/nexus-guard/v1")
     );
     assert_eq!(
         dir(&[("HOME", "/Users/u"), ("XDG_CONFIG_HOME", "/x")]),
-        PathBuf::from("/Users/u/Library/Application Support/nexus-guard")
+        PathBuf::from("/Users/u/Library/Application Support/nexus-guard/v1")
     );
 }
 
@@ -60,7 +62,9 @@ fn windows_uses_appdata_else_the_roaming_folder() {
     let dir = |pairs| config_dir_for(Platform::Windows, vars(pairs)).unwrap();
     assert_eq!(
         dir(&[("APPDATA", r"C:\Users\u\AppData\Roaming")]),
-        PathBuf::from(r"C:\Users\u\AppData\Roaming").join("nexus-guard")
+        PathBuf::from(r"C:\Users\u\AppData\Roaming")
+            .join("nexus-guard")
+            .join("v1")
     );
     assert_eq!(
         dir(&[("USERPROFILE", r"C:\Users\u")]),
@@ -68,6 +72,7 @@ fn windows_uses_appdata_else_the_roaming_folder() {
             .join("AppData")
             .join("Roaming")
             .join("nexus-guard")
+            .join("v1")
     );
 }
 
@@ -99,7 +104,7 @@ fn nexus_config_dir_wins_everywhere_and_is_made_absolute() {
             vars(&[("HOME", "/h"), ("NEXUS_CONFIG_DIR", "   ")])
         )
         .unwrap(),
-        PathBuf::from("/h/.config/nexus-guard")
+        PathBuf::from("/h/.config/nexus-guard/v1")
     );
 }
 
@@ -148,6 +153,38 @@ fn every_file_lives_in_the_one_config_folder() {
     assert_eq!(paths.audit(), PathBuf::from("/cfg/audit.jsonl"));
     assert_eq!(
         paths.custom_services(),
-        PathBuf::from("/cfg/custom-services.json")
+        PathBuf::from("/cfg/added-services.json")
     );
+}
+
+/// NEW (M5): the old Node/Tauri app keeps `custom-services.json`, `write-grants.json` and
+/// `binding-scopes.json` in `nexus-guard`. The default folder is a subfolder, so the two
+/// programs never share one, and no file this program names is called like an old one.
+#[test]
+fn the_default_folder_is_a_subfolder_clear_of_the_old_apps_files() {
+    let old_app = |platform, pairs| {
+        let dir = config_dir_for(platform, vars(pairs)).unwrap();
+        assert_eq!(dir.file_name().unwrap(), "v1", "{platform:?}");
+        dir.parent().unwrap().to_path_buf()
+    };
+    assert!(old_app(Platform::Linux, &[("HOME", "/h")]).ends_with(".config/nexus-guard"));
+    assert!(
+        old_app(Platform::MacOs, &[("HOME", "/h")]).ends_with("Application Support/nexus-guard")
+    );
+    assert!(old_app(Platform::Windows, &[("APPDATA", "/a")]).ends_with("nexus-guard"));
+
+    let paths = ConfigPaths::new(PathBuf::from("/cfg"));
+    let ours = [
+        paths.accounts(),
+        paths.modes(),
+        paths.audit(),
+        paths.custom_services(),
+    ];
+    for file in ours {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            !OLD_APP_FILES.contains(&name.as_str()),
+            "{name} is the old app's file name"
+        );
+    }
 }

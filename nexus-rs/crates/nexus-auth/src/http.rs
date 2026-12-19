@@ -146,6 +146,26 @@ impl Http {
     }
 }
 
+/// Fetch one small public file over https: the update manifest and its signature. The same
+/// rules as every sign-in request (https only, no redirects, a timeout, a size cap), and
+/// nothing about the user goes with it.
+pub async fn fetch_https(url: &str) -> Result<Vec<u8>, AuthError> {
+    let url = Url::parse(url)
+        .map_err(|_| AuthError::Refused("That address is not valid.".to_string()))?;
+    if url.scheme() != "https" {
+        return Err(AuthError::Refused(
+            "Nexus only fetches update information over https.".to_string(),
+        ));
+    }
+    let reply = Http::new(&Timing::default(), true)?.get(&url).await?;
+    if !reply.is_success() {
+        return Err(AuthError::Network(
+            "The update server did not give the information. Try again later.".to_string(),
+        ));
+    }
+    Ok(reply.body)
+}
+
 async fn finish(request: reqwest::RequestBuilder) -> Result<Reply, AuthError> {
     let mut response = request.send().await.map_err(network_error)?;
     let status = response.status();

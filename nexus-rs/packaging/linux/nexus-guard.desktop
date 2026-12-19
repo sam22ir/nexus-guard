@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Nexus Guard
+Comment=Control what your AI agents can do with your accounts
+Exec=nexus
+Terminal=false
+Categories=Utility;Security;

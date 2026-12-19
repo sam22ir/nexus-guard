@@ -40,7 +40,7 @@ pub use client::{
 pub use device::{DeviceSignIn, github_client_id};
 pub use error::AuthError;
 pub use finish::{AccountTarget, SignedIn, finish_sign_in};
-pub use http::{RESPONSE_CAP, Timing};
+pub use http::{RESPONSE_CAP, Timing, fetch_https};
 pub use refresh::TokenRefresher;
 pub use tokens::{AuthMethod, REFRESH_MARGIN_SECS, TokenSet, now_secs};
 

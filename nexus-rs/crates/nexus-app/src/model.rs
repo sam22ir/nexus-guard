@@ -16,10 +16,12 @@ use nexus_core::accounts::Account;
 use nexus_core::audit::AuditEntry;
 use nexus_core::policy::{Mode, Verdict};
 
-use crate::agents::{AgentId, DetectedAgent, TOKEN_PLACEHOLDER, snippet};
+use crate::agents::{AgentId, ConnState, DetectedAgent, TOKEN_PLACEHOLDER, snippet};
 use crate::hidden::Hidden;
 use crate::prefs::{Prefs, ThemePref};
 use crate::server::ServerStatus;
+use crate::service::ServiceState;
+use crate::update::UpdateCheck;
 
 /// How long the browser has to come back. One number for the backend's wait and for the
 /// countdown the model shows.
@@ -30,6 +32,7 @@ pub const DEADLINE_GRACE_SECS: u64 = 3;
 /// The most recent audit lines kept in memory.
 pub const AUDIT_LIMIT: usize = 2000;
 const MAX_LABEL_CHARS: usize = 64;
+const NO_SERVER: &str = "The Nexus server has not been set up yet. Set it up first (the Server section of Agents), then connect.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -110,6 +113,70 @@ pub struct ResetReport {
     pub accounts_removed: usize,
 }
 
+/// What the login-service buttons can ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceAction {
+    /// Register the login service and start the server.
+    SetUp,
+    Start,
+    Stop,
+    /// Take the server out of the login (and stop it).
+    Remove,
+    /// Register again so the service runs this copy of Nexus.
+    Update,
+}
+
+/// How a service action ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceReport {
+    pub state: ServiceState,
+    /// The server answered `/healthz` when the action finished.
+    pub server_up: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Updated,
+    Replaced,
+    Removed,
+    Unchanged,
+}
+
+/// Where an update check stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    Done(UpdateCheck),
+    Failed(String),
+}
+
+/// What connecting or disconnecting one agent did. Holds no secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChange {
+    pub kind: ChangeKind,
+    pub file: String,
+    pub backup: Option<String>,
+    pub project_entries: usize,
+    pub project_folders: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentFailure {
+    /// A `nexus` entry that points elsewhere is there; replacing it needs a yes.
+    NeedsReplace {
+        what: String,
+    },
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentReport {
+    pub agent: AgentId,
+    pub result: Result<AgentChange, AgentFailure>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Navigate(Screen),
@@ -127,6 +194,17 @@ pub enum Msg {
     AuditLoaded(Vec<AuditEntry>),
     ServerLoaded(ServerStatus),
     AgentsLoaded(Vec<DetectedAgent>),
+    ServiceLoaded(ServiceState),
+    CheckUpdates,
+    UpdatesChecked(Result<UpdateCheck, String>),
+    /// Open the page of the newer version that was found.
+    OpenReleasePage,
+    /// A login-service button.
+    ServiceDo(ServiceAction),
+    ServiceDone {
+        action: ServiceAction,
+        result: Result<ServiceReport, String>,
+    },
 
     ServiceSearch(String),
     SelectService(String),
@@ -179,7 +257,13 @@ pub enum Msg {
     ShowConnect(Option<AgentId>),
     CopySnippet(AgentId),
     CopyToken,
-    CopyServeCommand,
+    /// Write Nexus into the agent's settings.
+    ConnectAgent(AgentId),
+    /// The user said yes to replacing a `nexus` entry that points elsewhere.
+    ConfirmReplace,
+    /// Take Nexus out of the agent's settings.
+    DisconnectAgent(AgentId),
+    AgentsChanged(Vec<AgentReport>),
 
     SetTheme(ThemePref),
     CopyConfigPath,
@@ -198,6 +282,19 @@ pub enum Effect {
     LoadAudit,
     LoadServer,
     LoadAgents,
+    LoadService,
+    Service(ServiceAction),
+    /// Ask the release channel whether a newer Nexus exists. Check only: nothing is
+    /// downloaded.
+    CheckUpdates,
+    /// Write Nexus into these agents' settings. `replace` says whether an entry named
+    /// `nexus` that points elsewhere may be replaced. The backend reads the access token
+    /// itself: it is never in a message.
+    ConnectAgents {
+        agents: Vec<AgentId>,
+        replace: bool,
+    },
+    DisconnectAgent(AgentId),
     SetMode {
         service: String,
         label: String,
@@ -276,6 +373,12 @@ pub enum Dialog {
         label: String,
     },
     ConfirmReset,
+    /// An entry named `nexus` that points elsewhere is in the agent's settings.
+    ConfirmReplace {
+        agent: AgentId,
+        what: String,
+        file: String,
+    },
 }
 
 pub struct Model {
@@ -296,6 +399,12 @@ pub struct Model {
     pub selected_audit: Option<usize>,
     pub server: ServerStatus,
     pub agents: Vec<DetectedAgent>,
+    /// The login service, once asked. `None` until the first answer.
+    pub service: Option<ServiceState>,
+    /// A service action that has been asked for and has not finished.
+    pub service_busy: Option<ServiceAction>,
+    /// What the Settings "Updates" card shows. Nothing is checked until the user asks.
+    pub updates: UpdateState,
     pub connect_agent: Option<AgentId>,
     pub first_run_agents: BTreeSet<AgentId>,
     next_req: u64,
@@ -328,6 +437,9 @@ impl Model {
             selected_audit: None,
             server: ServerStatus::Unknown,
             agents: Vec::new(),
+            service: None,
+            service_busy: None,
+            updates: UpdateState::Idle,
             connect_agent: None,
             first_run_agents: BTreeSet::new(),
             next_req: 1,
@@ -343,6 +455,7 @@ impl Model {
             Effect::LoadAudit,
             Effect::LoadServer,
             Effect::LoadAgents,
+            Effect::LoadService,
         ]
     }
 
@@ -400,9 +513,19 @@ impl Model {
         match screen {
             Screen::Services => vec![Effect::LoadAccounts],
             Screen::Activity => vec![Effect::LoadAudit],
-            Screen::Agents => vec![Effect::LoadServer, Effect::LoadAgents, Effect::LoadAudit],
-            Screen::FirstRun => vec![Effect::LoadServer, Effect::LoadAgents, Effect::LoadAccounts],
-            Screen::Settings => vec![],
+            Screen::Agents => vec![
+                Effect::LoadServer,
+                Effect::LoadService,
+                Effect::LoadAgents,
+                Effect::LoadAudit,
+            ],
+            Screen::FirstRun => vec![
+                Effect::LoadServer,
+                Effect::LoadService,
+                Effect::LoadAgents,
+                Effect::LoadAccounts,
+            ],
+            Screen::Settings => vec![Effect::LoadService],
         }
     }
 }
@@ -460,7 +583,7 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
         Msg::Tick => tick(model, now),
         Msg::PollServer => {
             if matches!(model.screen, Screen::Agents | Screen::FirstRun) {
-                vec![Effect::LoadServer]
+                vec![Effect::LoadServer, Effect::LoadService]
             } else {
                 Vec::new()
             }
@@ -677,7 +800,7 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
         }
         Msg::CopySnippet(agent) => {
             let (Some(url), Some(token)) = (model.server.url(), model.server.token()) else {
-                model.error("The server has not been set up yet. Run `nexus serve` first.");
+                model.error(NO_SERVER);
                 return Vec::new();
             };
             let text = snippet(agent, &url, token.expose()).body;
@@ -693,13 +816,95 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
                 vec![Effect::Copy(token)]
             }
             None => {
-                model.error("The server has not been set up yet. Run `nexus serve` first.");
+                model.error(NO_SERVER);
                 Vec::new()
             }
         },
-        Msg::CopyServeCommand => {
-            model.info("Copied `nexus serve`. Run it in a terminal.");
-            vec![Effect::Copy(Hidden::new("nexus serve"))]
+        Msg::CheckUpdates => {
+            if model.updates == UpdateState::Checking {
+                return Vec::new();
+            }
+            model.updates = UpdateState::Checking;
+            vec![Effect::CheckUpdates]
+        }
+        Msg::UpdatesChecked(result) => {
+            model.updates = match result {
+                Ok(found) => UpdateState::Done(found),
+                Err(message) => UpdateState::Failed(message),
+            };
+            Vec::new()
+        }
+        Msg::OpenReleasePage => match &model.updates {
+            UpdateState::Done(UpdateCheck::Available(release)) => {
+                vec![Effect::OpenUrl(Hidden::new(release.page.clone()))]
+            }
+            _ => Vec::new(),
+        },
+        Msg::ServiceLoaded(state) => {
+            model.service = Some(state);
+            Vec::new()
+        }
+        Msg::ServiceDo(action) => {
+            if model.service_busy.is_some() {
+                return Vec::new();
+            }
+            model.service_busy = Some(action);
+            vec![Effect::Service(action)]
+        }
+        Msg::ServiceDone { action, result } => {
+            model.service_busy = None;
+            match result {
+                Ok(report) => {
+                    model.service = Some(report.state.clone());
+                    model.info(service_done_text(action, &report));
+                    vec![Effect::LoadServer, Effect::LoadAgents]
+                }
+                Err(message) => {
+                    model.error(message);
+                    vec![Effect::LoadService, Effect::LoadServer]
+                }
+            }
+        }
+        Msg::ConnectAgent(agent) => {
+            if model.server.url().is_none() {
+                model.error(NO_SERVER);
+                return Vec::new();
+            }
+            let connection = model
+                .agents
+                .iter()
+                .find(|a| a.id == agent)
+                .map(|a| a.connection.clone());
+            match connection.map(|c| (c.state.clone(), c.file)) {
+                Some((ConnState::Elsewhere { what }, file)) => {
+                    model.dialog = Some(Dialog::ConfirmReplace { agent, what, file });
+                    Vec::new()
+                }
+                Some((ConnState::CannotEdit { why }, _)) => {
+                    model.error(why);
+                    Vec::new()
+                }
+                _ => vec![Effect::ConnectAgents {
+                    agents: vec![agent],
+                    replace: false,
+                }],
+            }
+        }
+        Msg::ConfirmReplace => {
+            if let Some(Dialog::ConfirmReplace { agent, .. }) = &model.dialog {
+                let agent = *agent;
+                model.dialog = None;
+                return vec![Effect::ConnectAgents {
+                    agents: vec![agent],
+                    replace: true,
+                }];
+            }
+            Vec::new()
+        }
+        Msg::DisconnectAgent(agent) => vec![Effect::DisconnectAgent(agent)],
+        Msg::AgentsChanged(reports) => {
+            model.notice = Some(agents_notice(&reports));
+            vec![Effect::LoadAgents]
         }
 
         Msg::SetTheme(theme) => {
@@ -756,7 +961,23 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
         Msg::FirstRunFinish => {
             model.prefs.first_run_done = true;
             model.screen = Screen::Services;
-            vec![Effect::SavePrefs(model.prefs.clone()), Effect::LoadAccounts]
+            let mut effects = vec![Effect::SavePrefs(model.prefs.clone()), Effect::LoadAccounts];
+            let ticked: Vec<AgentId> = std::mem::take(&mut model.first_run_agents)
+                .into_iter()
+                .collect();
+            if !ticked.is_empty() {
+                if model.server.url().is_some() {
+                    effects.push(Effect::ConnectAgents {
+                        agents: ticked,
+                        replace: false,
+                    });
+                } else {
+                    model.info(
+                        "The agents you ticked were not connected, because the Nexus server is not set up yet. Open Agents to set it up and connect them.",
+                    );
+                }
+            }
+            effects
         }
     }
 }
@@ -1009,4 +1230,95 @@ fn sign_in_finished(
 pub fn shown_snippet(model: &Model, agent: AgentId) -> Option<crate::agents::Snippet> {
     let url = model.server.url()?;
     Some(snippet(agent, &url, TOKEN_PLACEHOLDER))
+}
+
+fn service_done_text(action: ServiceAction, report: &ServiceReport) -> String {
+    match action {
+        ServiceAction::SetUp | ServiceAction::Start => {
+            let lead = if action == ServiceAction::SetUp {
+                "The Nexus server is set up to start when you log in"
+            } else {
+                "The Nexus server was started"
+            };
+            if report.server_up {
+                format!("{lead}, and it is running.")
+            } else {
+                format!("{lead}. It has not answered yet; this page checks again by itself.")
+            }
+        }
+        ServiceAction::Stop => {
+            "Stopped the Nexus server. Agents cannot reach Nexus until it starts again.".to_string()
+        }
+        ServiceAction::Remove => {
+            "Removed the Nexus server from your login. It will not start by itself next time."
+                .to_string()
+        }
+        ServiceAction::Update => "The login service now runs this copy of Nexus.".to_string(),
+    }
+}
+
+fn failure_text(failure: &AgentFailure) -> String {
+    match failure {
+        AgentFailure::NeedsReplace { what } => format!(
+            "it already has a server named nexus that points at {what}; open Agents to replace it"
+        ),
+        AgentFailure::Other(text) => text.clone(),
+    }
+}
+
+/// The notice for the result of connecting or disconnecting one or more agents.
+pub fn agents_notice(reports: &[AgentReport]) -> Notice {
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    let mut extra = String::new();
+    for report in reports {
+        let name = report.agent.name();
+        match &report.result {
+            Ok(change) => {
+                done.push(match change.kind {
+                    ChangeKind::Added | ChangeKind::Updated | ChangeKind::Replaced => {
+                        format!("Connected {name}. Restart it, or start a new session, to pick Nexus up.")
+                    }
+                    ChangeKind::Removed => format!("Disconnected {name}: the nexus entry was removed."),
+                    ChangeKind::Unchanged => format!("{name} is already set as wanted."),
+                });
+                if change.kind != ChangeKind::Unchanged && !change.file.is_empty() {
+                    extra.push_str(&format!(" Settings file: {}.", change.file));
+                }
+                if let Some(backup) = &change.backup {
+                    extra.push_str(&format!(" The old file was saved as {backup}."));
+                }
+                if change.project_entries > 0 {
+                    extra.push_str(&format!(
+                        " Warning: {}",
+                        crate::agents::overrides_text(
+                            change.project_entries,
+                            &change.project_folders
+                        )
+                    ));
+                }
+            }
+            Err(failure) => failed.push((name, failure_text(failure))),
+        }
+    }
+    if failed.is_empty() {
+        return Notice {
+            kind: NoticeKind::Info,
+            text: format!("{}{extra}", done.join(" ")),
+        };
+    }
+    let problems = failed
+        .iter()
+        .map(|(name, why)| format!("{name}: {why}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = if done.is_empty() {
+        format!("Could not connect. {problems}")
+    } else {
+        format!("{}{extra} Not done: {problems}", done.join(" "))
+    };
+    Notice {
+        kind: NoticeKind::Error,
+        text,
+    }
 }

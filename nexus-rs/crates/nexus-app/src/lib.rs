@@ -11,15 +11,19 @@
 pub mod agents;
 pub mod backend;
 pub mod cli;
+pub mod connect;
 #[cfg(any(test, feature = "demo"))]
 pub mod fake;
+pub mod guard;
 pub mod hidden;
 pub mod model;
 pub mod prefs;
 pub mod serve;
 pub mod server;
+pub mod service;
 pub mod signin;
 pub mod ui;
+pub mod update;
 pub mod viewmodel;
 
 #[cfg(test)]

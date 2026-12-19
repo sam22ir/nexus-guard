@@ -5,7 +5,7 @@ use nexus_core::accounts::Account;
 use nexus_core::audit::AuditEntry;
 use nexus_core::policy::{Mode, Verdict};
 
-use crate::agents::{AgentId, DetectedAgent};
+use crate::agents::{AgentId, Connection, DetectedAgent};
 use crate::hidden::Hidden;
 use crate::model::*;
 use crate::prefs::{Prefs, ThemePref};
@@ -46,7 +46,7 @@ fn account(service: &str, label: &str, mode: Mode) -> Account {
 
 fn model() -> Model {
     Model::new(
-        "/home/test/.config/nexus-guard".to_string(),
+        "/home/test/.config/nexus-guard/v1".to_string(),
         services(),
         Prefs {
             first_run_done: true,
@@ -718,6 +718,7 @@ fn entry(
         operation: op.to_string(),
         decision,
         reason: reason.to_string(),
+        check: false,
     }
 }
 
@@ -844,7 +845,12 @@ fn refresh_reloads_what_the_screen_shows() {
     assert_eq!(step(&mut m, Msg::Refresh), vec![Effect::LoadAccounts]);
     assert_eq!(
         step(&mut m, Msg::Navigate(Screen::Agents)),
-        vec![Effect::LoadServer, Effect::LoadAgents, Effect::LoadAudit]
+        vec![
+            Effect::LoadServer,
+            Effect::LoadService,
+            Effect::LoadAgents,
+            Effect::LoadAudit
+        ]
     );
 }
 
@@ -970,7 +976,9 @@ fn the_config_path_can_be_copied() {
     let mut m = model();
     assert_eq!(
         step(&mut m, Msg::CopyConfigPath),
-        vec![Effect::Copy(Hidden::new("/home/test/.config/nexus-guard"))]
+        vec![Effect::Copy(Hidden::new(
+            "/home/test/.config/nexus-guard/v1"
+        ))]
     );
 }
 
@@ -1052,6 +1060,7 @@ fn running_model() -> Model {
             id: AgentId::ClaudeCode,
             installed: true,
             found: "x".to_string(),
+            connection: Connection::unknown(),
         }]),
     );
     m
@@ -1090,10 +1099,6 @@ fn with_no_server_there_is_nothing_to_copy() {
     assert_eq!(m.notice.as_ref().unwrap().kind, NoticeKind::Error);
     assert!(step(&mut m, Msg::CopyToken).is_empty());
     assert!(shown_snippet(&m, AgentId::Codex).is_none());
-    assert_eq!(
-        step(&mut m, Msg::CopyServeCommand),
-        vec![Effect::Copy(Hidden::new("nexus serve"))]
-    );
 }
 
 #[test]
@@ -1101,7 +1106,10 @@ fn polling_the_server_only_happens_where_its_status_is_shown() {
     let mut m = model();
     assert!(step(&mut m, Msg::PollServer).is_empty());
     step(&mut m, Msg::Navigate(Screen::Agents));
-    assert_eq!(step(&mut m, Msg::PollServer), vec![Effect::LoadServer]);
+    assert_eq!(
+        step(&mut m, Msg::PollServer),
+        vec![Effect::LoadServer, Effect::LoadService]
+    );
 }
 
 #[test]
@@ -1148,4 +1156,175 @@ fn leaving_the_welcome_screen_also_starts_on_the_top_row() {
     assert_eq!(m.screen, Screen::Services);
     assert!(matches!(effects.as_slice(), [Effect::SavePrefs(_)]));
     assert_eq!(m.selected_service.as_deref(), Some("vercel"));
+}
+
+fn change(kind: ChangeKind, backup: Option<&str>, project_entries: usize) -> AgentChange {
+    AgentChange {
+        kind,
+        file: "/home/test/.claude.json".to_string(),
+        backup: backup.map(str::to_string),
+        project_entries,
+        project_folders: Vec::new(),
+    }
+}
+
+#[test]
+fn connecting_needs_a_running_server_and_asks_before_replacing_another_entry() {
+    let mut m = model();
+    assert!(step(&mut m, Msg::ConnectAgent(AgentId::ClaudeCode)).is_empty());
+    assert_eq!(m.notice.as_ref().unwrap().kind, NoticeKind::Error);
+    assert!(
+        !m.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .to_lowercase()
+            .contains("terminal")
+    );
+
+    let mut m = running_model();
+    assert_eq!(
+        step(&mut m, Msg::ConnectAgent(AgentId::ClaudeCode)),
+        vec![Effect::ConnectAgents {
+            agents: vec![AgentId::ClaudeCode],
+            replace: false
+        }]
+    );
+    m.agents[0].connection = Connection {
+        file: "/home/test/.claude.json".to_string(),
+        state: crate::agents::ConnState::Elsewhere {
+            what: "http://127.0.0.1:3939/mcp".to_string(),
+        },
+        project_entries: 0,
+        project_folders: Vec::new(),
+    };
+    assert!(step(&mut m, Msg::ConnectAgent(AgentId::ClaudeCode)).is_empty());
+    assert!(matches!(m.dialog, Some(Dialog::ConfirmReplace { .. })));
+    assert_eq!(
+        step(&mut m, Msg::ConfirmReplace),
+        vec![Effect::ConnectAgents {
+            agents: vec![AgentId::ClaudeCode],
+            replace: true
+        }]
+    );
+    assert!(m.dialog.is_none());
+    assert!(
+        step(&mut m, Msg::ConfirmReplace).is_empty(),
+        "with no dialog open there is nothing to confirm"
+    );
+
+    m.agents[0].connection.state = crate::agents::ConnState::CannotEdit {
+        why: "its file has comments".to_string(),
+    };
+    assert!(step(&mut m, Msg::ConnectAgent(AgentId::ClaudeCode)).is_empty());
+    assert!(m.notice.as_ref().unwrap().text.contains("comments"));
+}
+
+#[test]
+fn the_notice_after_connecting_says_what_changed_and_where_the_backup_is() {
+    let notice = agents_notice(&[
+        AgentReport {
+            agent: AgentId::ClaudeCode,
+            result: Ok(change(
+                ChangeKind::Replaced,
+                Some("/home/test/.claude.json.bak"),
+                2,
+            )),
+        },
+        AgentReport {
+            agent: AgentId::Codex,
+            result: Err(AgentFailure::NeedsReplace {
+                what: "http://127.0.0.1:3939/mcp".to_string(),
+            }),
+        },
+    ]);
+    assert_eq!(
+        notice.kind,
+        NoticeKind::Error,
+        "one failure makes it an error"
+    );
+    assert!(notice.text.contains("Connected Claude Code"));
+    assert!(notice.text.contains("/home/test/.claude.json.bak"));
+    assert!(
+        notice
+            .text
+            .contains("2 projects have their own nexus entry")
+    );
+    assert!(notice.text.contains("takes priority"));
+    assert!(
+        notice
+            .text
+            .contains("Codex: it already has a server named nexus")
+    );
+
+    let ok = agents_notice(&[AgentReport {
+        agent: AgentId::ClaudeCode,
+        result: Ok(change(ChangeKind::Removed, None, 0)),
+    }]);
+    assert_eq!(ok.kind, NoticeKind::Info);
+    assert!(ok.text.contains("Disconnected Claude Code"));
+    let same = agents_notice(&[AgentReport {
+        agent: AgentId::ClaudeCode,
+        result: Ok(change(ChangeKind::Unchanged, None, 0)),
+    }]);
+    assert!(same.text.contains("already"));
+    assert!(
+        !same.text.contains("Settings file"),
+        "nothing changed, nothing to point at"
+    );
+}
+
+#[test]
+fn the_service_buttons_ignore_a_second_click_and_report_both_outcomes() {
+    use crate::service::ServiceState;
+    let mut m = model();
+    assert_eq!(
+        step(&mut m, Msg::ServiceDo(ServiceAction::SetUp)),
+        vec![Effect::Service(ServiceAction::SetUp)]
+    );
+    assert!(step(&mut m, Msg::ServiceDo(ServiceAction::Stop)).is_empty());
+    assert_eq!(m.service_busy, Some(ServiceAction::SetUp));
+
+    let report = ServiceReport {
+        state: ServiceState::Registered {
+            running: true,
+            up_to_date: true,
+        },
+        server_up: false,
+    };
+    let effects = step(
+        &mut m,
+        Msg::ServiceDone {
+            action: ServiceAction::SetUp,
+            result: Ok(report),
+        },
+    );
+    assert!(effects.contains(&Effect::LoadServer));
+    assert_eq!(m.service_busy, None);
+    assert!(m.notice.as_ref().unwrap().text.contains("not answered yet"));
+
+    step(&mut m, Msg::ServiceDo(ServiceAction::Stop));
+    step(
+        &mut m,
+        Msg::ServiceDone {
+            action: ServiceAction::Stop,
+            result: Err("systemd said no".to_string()),
+        },
+    );
+    assert_eq!(m.notice.as_ref().unwrap().kind, NoticeKind::Error);
+    assert_eq!(m.service_busy, None);
+}
+
+#[test]
+fn finishing_first_run_without_a_server_says_the_ticked_agents_were_not_connected() {
+    let mut m = model();
+    step(&mut m, Msg::FirstRunToggleAgent(AgentId::Codex));
+    let effects = step(&mut m, Msg::FirstRunFinish);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ConnectAgents { .. }))
+    );
+    let text = &m.notice.as_ref().unwrap().text;
+    assert!(text.contains("not connected") && !text.to_lowercase().contains("terminal"));
 }
