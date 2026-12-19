@@ -191,7 +191,7 @@ Built in a new crate, `nexus-auth`, so `nexus-core` keeps no network code. Core 
 | No timeouts | Every request has one. |
 | `expires_in` overflow | Saturating; clamped to ten years; negative, non-numeric or missing means "no expiry known". |
 | `state` compared with `==` | Constant time. |
-| `Debug` on token structs | None of the secret-holding types implement `Debug` or `Display`, enforced by a compile-time test that fails if one gains it. Error text is fixed wording and never repeats a provider's own words. |
+| `Debug` on token structs | None of the secret-holding types implement `Debug` or `Display`, enforced by a compile-time test that fails if one gains it. Nexus's own error text is fixed wording by case (never the address or query, never a path); a provider's tool output, including its own tool error text, is passed on with the token redacted, and a JSON-RPC error from the service shows its code only. |
 | Listener ended by the first request | See above. |
 
 ### Supabase and the publishable key (decided)

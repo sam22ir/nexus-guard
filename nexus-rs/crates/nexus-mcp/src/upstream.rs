@@ -279,50 +279,155 @@ impl Provider for UpstreamProvider {
     }
 }
 
-/// Turn a client error into a provider error. A 401 from the service means it rejected the
-/// stored sign-in; everything else is a failure with a short, plain message.
-fn classify<E: StdError + Display + 'static>(error: &E) -> ProviderError {
-    let error: &(dyn StdError + 'static) = error;
-    if rejected_sign_in(error) {
-        ProviderError::Unauthorized
-    } else {
-        ProviderError::Failed(format!("The service did not accept the request: {error}"))
+/// What went wrong, by case. The text the agent sees is fixed per case (see
+/// [`Failure::message`]); it never carries the client library's own wording, which holds
+/// the service's address with its query, nor the service's own error message.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Failure {
+    /// The service rejected the stored sign-in (HTTP 401).
+    SignIn,
+    /// The service answered with this HTTP status.
+    Status(u16),
+    /// The connection could not be made (nothing listening, name not found, TLS refused).
+    Connect,
+    /// The service did not answer in time.
+    TimedOut,
+    /// The connection ended before the answer was complete.
+    Closed,
+    /// The reply was not a valid MCP reply.
+    Invalid,
+    /// The service answered a JSON-RPC request with an error of this code. Its message is
+    /// the service's own words and is not passed on; a tool's own `isError` result is a
+    /// result, not this, and is passed on.
+    Protocol(i32),
+    /// Anything else.
+    Other,
+}
+
+impl Failure {
+    fn message(self) -> String {
+        match self {
+            Failure::SignIn => "The service rejected the saved sign-in.".into(),
+            Failure::Status(code) => format!("The service answered with HTTP status {code}."),
+            Failure::Connect => "Nexus could not connect to the service.".into(),
+            Failure::TimedOut => "The service did not answer in time.".into(),
+            Failure::Closed => "The service closed the connection before it answered.".into(),
+            Failure::Invalid => "The service's reply was not valid.".into(),
+            Failure::Protocol(code) => {
+                format!("The service answered the request with an error (code {code}).")
+            }
+            Failure::Other => "The service did not accept the request.".into(),
+        }
     }
 }
 
-fn rejected_sign_in(error: &(dyn StdError + 'static)) -> bool {
+/// Turn a client error into a provider error. A 401 from the service means it rejected the
+/// stored sign-in; everything else is a failure with fixed wording for its case.
+fn classify<E: StdError + Display + 'static>(error: &E) -> ProviderError {
+    let error: &(dyn StdError + 'static) = error;
+    match failure_of(error) {
+        Failure::SignIn => ProviderError::Unauthorized,
+        other => ProviderError::Failed(other.message()),
+    }
+}
+
+/// The case behind an error: a rejected sign-in wins wherever it is in the chain, then the
+/// outermost case that is not `Other`.
+fn failure_of(error: &(dyn StdError + 'static)) -> Failure {
+    let mut found = Failure::Other;
     let mut current = Some(error);
     while let Some(e) = current {
-        if let Some(http) = e.downcast_ref::<StreamableHttpError<reqwest::Error>>()
-            && http_status_of(http) == Some(401)
-        {
-            return true;
+        let here = failure_here(e);
+        if here == Failure::SignIn {
+            return here;
         }
-        // `initialize` failures keep their transport error in a field that is not a
-        // `source()`, so look inside it by hand.
-        if let Some(ClientInitializeError::TransportError { error, .. }) =
-            e.downcast_ref::<ClientInitializeError>()
-            && rejected_sign_in(error.error.as_ref())
-        {
-            return true;
+        if found == Failure::Other {
+            found = here;
         }
         current = e.source();
     }
-    false
+    found
 }
 
-/// The HTTP status behind a transport error, when it has one.
-fn http_status_of(error: &StreamableHttpError<reqwest::Error>) -> Option<u16> {
+/// The case this one error stands for, without looking at what it wraps.
+fn failure_here(error: &(dyn StdError + 'static)) -> Failure {
+    if let Some(http) = error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+        return http_failure(http);
+    }
+    if let Some(init) = error.downcast_ref::<ClientInitializeError>() {
+        return match init {
+            // The transport error sits in a field that is not a `source()`, so look inside
+            // it by hand.
+            ClientInitializeError::TransportError { error, .. } => failure_of(error.error.as_ref()),
+            ClientInitializeError::JsonRpcError(data) => Failure::Protocol(data.code.0),
+            ClientInitializeError::ConnectionClosed(_) => Failure::Closed,
+            ClientInitializeError::Cancelled => Failure::Closed,
+            _ => Failure::Invalid,
+        };
+    }
+    if let Some(service) = error.downcast_ref::<rmcp::ServiceError>() {
+        return match service {
+            rmcp::ServiceError::McpError(data) => Failure::Protocol(data.code.0),
+            rmcp::ServiceError::Timeout { .. } => Failure::TimedOut,
+            rmcp::ServiceError::TransportClosed => Failure::Closed,
+            // `TransportSend` wraps the transport's own error, found further down the chain.
+            rmcp::ServiceError::TransportSend(_) => Failure::Other,
+            _ => Failure::Invalid,
+        };
+    }
+    if let Some(request) = error.downcast_ref::<reqwest::Error>() {
+        return reqwest_failure(request);
+    }
+    Failure::Other
+}
+
+fn reqwest_failure(error: &reqwest::Error) -> Failure {
+    if let Some(status) = error.status() {
+        return status_failure(status.as_u16());
+    }
+    if error.is_timeout() {
+        Failure::TimedOut
+    } else if error.is_connect() {
+        Failure::Connect
+    } else if error.is_decode() || error.is_body() {
+        Failure::Invalid
+    } else {
+        Failure::Other
+    }
+}
+
+fn status_failure(status: u16) -> Failure {
+    if status == 401 {
+        Failure::SignIn
+    } else {
+        Failure::Status(status)
+    }
+}
+
+fn http_failure(error: &StreamableHttpError<reqwest::Error>) -> Failure {
     match error {
-        StreamableHttpError::AuthRequired(_) => Some(401),
-        StreamableHttpError::Client(e) => e.status().map(|s| s.as_u16()),
+        StreamableHttpError::AuthRequired(_) => Failure::SignIn,
+        StreamableHttpError::Client(e) => reqwest_failure(e),
+        StreamableHttpError::HttpStatus(e) => status_failure(e.status),
         // A 401 with no `WWW-Authenticate` challenge arrives as text. A test pins this format,
         // so an `rmcp` upgrade that changes it fails loudly instead of losing `revoked`.
-        StreamableHttpError::UnexpectedServerResponse(message)
-            if message.starts_with("HTTP 401") =>
-        {
-            Some(401)
-        }
-        _ => None,
+        StreamableHttpError::UnexpectedServerResponse(message) => message
+            .strip_prefix("HTTP ")
+            .and_then(|rest| rest.get(..3))
+            .and_then(|digits| digits.parse().ok())
+            .map_or(Failure::Invalid, status_failure),
+        StreamableHttpError::Io(_) | StreamableHttpError::Sse(_) => Failure::Closed,
+        StreamableHttpError::UnexpectedEndOfStream
+        | StreamableHttpError::TransportChannelClosed => Failure::Closed,
+        StreamableHttpError::SessionRecoveryTimeout
+        | StreamableHttpError::ControlRequestTimeout => Failure::TimedOut,
+        StreamableHttpError::ReinitializationFailed(data) => Failure::Protocol(data.code.0),
+        StreamableHttpError::SessionExpired => Failure::Status(404),
+        StreamableHttpError::Deserialize(_)
+        | StreamableHttpError::UnexpectedContentType(_)
+        | StreamableHttpError::ResponseBodyTooLarge { .. }
+        | StreamableHttpError::MissingSessionIdInResponse
+        | StreamableHttpError::ServerDoesNotSupportSse => Failure::Invalid,
+        _ => Failure::Other,
     }
 }
