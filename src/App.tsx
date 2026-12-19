@@ -95,7 +95,7 @@ function App() {
         ? "Nexus could not write the project file. Check the folder still exists and is writable, then retry."
         : where === "Removing binding"
           ? "The project file still lists this connection. Retry to finish removing it."
-          : "Something failed. Try again, and check Activity if it keeps happening.";
+          : `${where} did not work. Retry once; if it keeps failing, the details are in Activity.`;
     console.error(`[nexus] ${where}`, error);
     setErrorLog((current) => [...current.slice(-19), { id: makeId("error"), ts: new Date().toISOString(), where, message, debug: errorDebug(error), retry }]);
     return message;
@@ -865,7 +865,7 @@ function App() {
   const viewLabels: Record<View, string> = {
     home: "Home",
     project: "Project",
-    connections: "Accounts & agents",
+    connections: "Services & agents",
     guard: "Guard rules",
     activity: "Activity",
     settings: "Settings",
@@ -896,7 +896,7 @@ function App() {
     const serviceNode = nodes.find((node) => node.kind === "service");
     if (!projectNode || !serviceNode) {
       setNotice(nodes.some((node) => node.kind === "agent")
-        ? "Agents connect from Accounts, and the project they work in is resolved automatically. Drag a service onto a project to link it."
+        ? "Agents connect from Services & agents, and the project they work in is resolved automatically. Drag a service onto a project to link it."
         : "Drag a service onto a project to link it.");
       return;
     }
@@ -927,7 +927,7 @@ function App() {
     { id: "home", label: "Home", icon: "home" },
     { id: "project", label: "Project", icon: "folder" },
     { id: "activity", label: "Activity", icon: "activity" },
-    { id: "connections", label: "Accounts", icon: "link" },
+    { id: "connections", label: "Services", icon: "link" },
     ...(GUARD_VISIBLE ? [{ id: "guard" as const, label: "Guard", icon: "shield" as const }] : []),
   ];
 

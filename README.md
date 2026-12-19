@@ -39,9 +39,9 @@ The app starts the local Nexus server for you (`http://localhost:3939/mcp`; set 
 
 On first launch the setup wizard takes about two minutes:
 
-1. **Project:** pick the folder your agent works in.
-2. **Agent:** pick your agent and press Connect. Nexus adds one entry to that agent's project config, keeps your other servers and saves a backup first.
-3. **Check the connection:** restart the agent in that folder and ask it "Which Nexus project am I in?". The wizard shows the call when it arrives.
+1. **Agent:** pick your agent and press Connect. For Claude Code and OpenCode you can connect once for all projects (a user-level entry); other agents get one entry in the project's own config. Nexus keeps your other servers and saves a backup first.
+2. **Project:** pick the folder your agent works in.
+3. **Check the connection:** restart the agent in that folder and use it as usual. The wizard shows the first call when it arrives, and "Which Nexus project am I in?" is a quick way to trigger one.
 
 Binding Supabase or GitHub to the project is optional (GitHub needs the Nexus GitHub App to be set up; see [docs/github-app-setup.md](docs/github-app-setup.md)) and can be done at the end or later from the Project page (Bindings). Skipped setup resumes from Home ("Finish setup") or the Status checklist on the Project page.
 
