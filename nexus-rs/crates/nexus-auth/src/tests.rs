@@ -257,6 +257,7 @@ fn random_tokens_are_long_url_safe_and_different() {
 fn ctx() -> TokenContext {
     TokenContext {
         token_endpoint: "https://auth.example.com/token".into(),
+        revocation_endpoint: None,
         client_id: "cid".into(),
         client_secret: Some("client-secret-value".into()),
         auth_method: AuthMethod::Post,

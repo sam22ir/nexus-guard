@@ -10,12 +10,12 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use nexus_auth::{
-    AccountTarget, AuthClient, AuthError, BrowserSignIn, CancelHandle, DeviceSignIn, SignInKind,
-    SignedIn, finish_sign_in, sign_in_kind,
+    AccountTarget, AuthClient, AuthError, BrowserSignIn, CancelHandle, DeviceSignIn, RevokeOutcome,
+    SignInKind, SignedIn, TokenSet, finish_sign_in, sign_in_kind,
 };
 use nexus_core::accounts::{Account, AccountStore};
 use nexus_core::catalog::{Catalog, Service};
-use nexus_core::secrets::SecretStore;
+use nexus_core::secrets::{Secret, SecretStore};
 
 use crate::hidden::Hidden;
 use crate::model::AttemptInfo;
@@ -42,6 +42,10 @@ pub trait Attempt: Send {
 
 pub trait SignInDriver: Send + Sync {
     fn begin(&self, service: Service) -> Fut<Result<Box<dyn Attempt>, AuthError>>;
+    /// Ask the provider to revoke a saved sign-in (the keychain's record, already deleted
+    /// here). Best effort and never an error: see [`RevokeOutcome`]. The record goes in and
+    /// only the plain outcome comes out.
+    fn revoke(&self, service: Service, record: Secret) -> Fut<RevokeOutcome>;
 }
 
 /// `nexus-auth`, for real: production endpoints only.
@@ -78,6 +82,22 @@ impl SignInDriver for RealSignIn {
                     "{} has no sign-in address, so Nexus never contacts it.",
                     service.name
                 ))),
+            }
+        })
+    }
+
+    fn revoke(&self, service: Service, record: Secret) -> Fut<RevokeOutcome> {
+        RealSignIn::revoke_with(self.client.clone(), service, record)
+    }
+}
+
+impl RealSignIn {
+    fn revoke_with(client: AuthClient, service: Service, record: Secret) -> Fut<RevokeOutcome> {
+        Box::pin(async move {
+            match TokenSet::from_secret(&record) {
+                Some(tokens) => client.revoke(&service, &tokens).await,
+                // Not a record Nexus wrote: there is nothing it can send.
+                None => RevokeOutcome::Refused,
             }
         })
     }

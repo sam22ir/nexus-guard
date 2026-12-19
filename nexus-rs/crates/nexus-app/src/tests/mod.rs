@@ -6,6 +6,7 @@ mod connect;
 mod flows;
 mod harness;
 mod logic;
+mod revoke;
 mod service;
 mod services;
 mod update;

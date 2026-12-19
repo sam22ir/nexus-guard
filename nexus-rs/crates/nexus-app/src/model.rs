@@ -81,10 +81,44 @@ pub struct ServicesLoaded {
 pub struct ServiceRemoval {
     /// Labels of the accounts that were removed (each with its keychain entry).
     pub removed_accounts: Vec<String>,
+    /// For each removed account, what happens to the provider's copy of its sign-in.
+    pub revocations: Vec<(String, Revocation)>,
     /// Why it stopped, in plain words, if it did.
     pub error: Option<String>,
     /// The service itself is no longer in `added-services.json`.
     pub entry_removed: bool,
+}
+
+/// Where GitHub lists the apps a person has signed in to. Nexus cannot revoke a GitHub
+/// sign-in itself (that call needs the app's client secret, which a public client does not
+/// have), so removing a GitHub account points here.
+pub const GITHUB_AUTHORIZED_APPS: &str = "https://github.com/settings/apps/authorized";
+
+/// What removing an account did about the provider's own copy of its sign-in. The account
+/// and its keychain entry are already gone when this is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revocation {
+    /// The provider is being asked to revoke it: `Effect::Revoke` with this ticket does it.
+    /// The ticket is a number, not the token: the saved sign-in stays inside the backend.
+    Ask(u64),
+    /// Already known, with nothing to ask.
+    Settled(RevokeResult),
+}
+
+/// How it ended, for each of the plain sentences the panel can say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevokeResult {
+    /// The provider revoked it.
+    Revoked,
+    /// The provider has no way to revoke it from here.
+    NotOffered,
+    /// GitHub: only the user can revoke it, on github.com.
+    GithubManual,
+    /// The provider did not answer in time or could not be reached.
+    NoAnswer,
+    /// Removed from this computer only: the provider refused, or Nexus had no saved
+    /// sign-in to send.
+    OnlyHere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,8 +321,14 @@ pub enum Msg {
     Removed {
         service: String,
         label: String,
-        result: Result<(), String>,
+        result: Result<Revocation, String>,
     },
+    /// What each provider said when asked to revoke the accounts just removed.
+    Revoked {
+        service_name: String,
+        results: Vec<(String, RevokeResult)>,
+    },
+    OpenNoticeLink,
 
     SetAuditFilter(AuditFilter),
     AuditSearch(String),
@@ -352,6 +392,12 @@ pub enum Effect {
         service: String,
         label: String,
     },
+    /// Ask the provider to revoke the sign-ins of accounts that are already removed.
+    /// Each ticket names one saved sign-in the backend is holding; none holds a token.
+    Revoke {
+        service_name: String,
+        tickets: Vec<(String, u64)>,
+    },
     BeginSignIn {
         req: u64,
         service: String,
@@ -384,6 +430,14 @@ pub enum NoticeKind {
 pub struct Notice {
     pub kind: NoticeKind,
     pub text: String,
+    /// A page to open for what the text says, with the button's words.
+    pub link: Option<NoticeLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeLink {
+    pub label: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -567,6 +621,7 @@ impl Model {
         self.notice = Some(Notice {
             kind: NoticeKind::Info,
             text: text.into(),
+            link: None,
         });
     }
 
@@ -574,6 +629,7 @@ impl Model {
         self.notice = Some(Notice {
             kind: NoticeKind::Error,
             text: text.into(),
+            link: None,
         });
     }
 
@@ -879,19 +935,43 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
             label,
             result,
         } => match result {
-            Ok(()) => {
+            Ok(revocation) => {
                 model
                     .accounts
                     .retain(|a| !(a.service == service && same_label(&a.label, &label)));
-                model.info(format!(
-                    "Removed {label}. Its saved sign-in was deleted from the system keychain."
-                ));
-                Vec::new()
+                let service_name = model.service_name(&service);
+                match revocation {
+                    Revocation::Ask(ticket) => {
+                        model.info(format!(
+                            "Removed {label}. Its saved sign-in was deleted from the system keychain. Asking {service_name} to revoke it too…"
+                        ));
+                        vec![Effect::Revoke {
+                            service_name,
+                            tickets: vec![(label, ticket)],
+                        }]
+                    }
+                    Revocation::Settled(result) => {
+                        model.notice = Some(revoked_notice(&service_name, &[(label, result)]));
+                        Vec::new()
+                    }
+                }
             }
             Err(message) => {
                 model.error(format!("Could not remove {label}: {message}"));
                 vec![Effect::LoadAccounts]
             }
+        },
+
+        Msg::Revoked {
+            service_name,
+            results,
+        } => {
+            model.notice = Some(revoked_notice(&service_name, &results));
+            Vec::new()
+        }
+        Msg::OpenNoticeLink => match model.notice.as_ref().and_then(|n| n.link.as_ref()) {
+            Some(link) => vec![Effect::OpenUrl(Hidden::new(link.url.clone()))],
+            None => Vec::new(),
         },
 
         Msg::SetAuditFilter(filter) => {
@@ -1219,6 +1299,7 @@ fn service_removed(
     name: String,
     result: ServiceRemoval,
 ) -> Vec<Effect> {
+    let result_revocations = result.revocations.clone();
     let accounts = result.removed_accounts.len();
     model.accounts.retain(|a| {
         !(a.service == id
@@ -1250,7 +1331,76 @@ fn service_removed(
             )
         });
     }
-    vec![Effect::LoadServices, Effect::LoadAccounts]
+    let mut effects = vec![Effect::LoadServices, Effect::LoadAccounts];
+    let tickets: Vec<(String, u64)> = result_revocations
+        .iter()
+        .filter_map(|(label, r)| match r {
+            Revocation::Ask(ticket) => Some((label.clone(), *ticket)),
+            Revocation::Settled(_) => None,
+        })
+        .collect();
+    if !tickets.is_empty() {
+        effects.push(Effect::Revoke {
+            service_name: name,
+            tickets,
+        });
+    }
+    effects
+}
+
+/// The one plain notice for what the providers said about the accounts just removed.
+/// Removing never failed here: every account is already gone from this computer, and the
+/// words say what is left to do, if anything.
+fn revoked_notice(service_name: &str, results: &[(String, RevokeResult)]) -> Notice {
+    let mut link = None;
+    let text = match results {
+        [] => format!("Removed from this computer. Nothing was left to revoke at {service_name}."),
+        [(label, result)] => match result {
+            RevokeResult::Revoked => format!(
+                "Removed {label}. Its saved sign-in was deleted from the system keychain, and {service_name} revoked it too."
+            ),
+            RevokeResult::NotOffered => format!(
+                "Removed {label} from this computer. {service_name} has no way to revoke it from here, so the sign-in may still be valid there."
+            ),
+            RevokeResult::GithubManual => {
+                link = Some(NoticeLink {
+                    label: "Open GitHub".to_string(),
+                    url: GITHUB_AUTHORIZED_APPS.to_string(),
+                });
+                format!(
+                    "Removed {label} from this computer. To revoke it at GitHub too, open Authorized GitHub Apps ({GITHUB_AUTHORIZED_APPS}) and revoke Nexus."
+                )
+            }
+            RevokeResult::NoAnswer => format!(
+                "Removed {label} from this computer. {service_name} did not answer in time, so the sign-in may still be valid there."
+            ),
+            RevokeResult::OnlyHere => format!(
+                "Removed {label} from this computer only. {service_name} could not revoke it, so the sign-in may still be valid there."
+            ),
+        },
+        many => {
+            let revoked = many
+                .iter()
+                .filter(|(_, r)| *r == RevokeResult::Revoked)
+                .count();
+            let total = many.len();
+            if revoked == total {
+                format!(
+                    "Removed {total} accounts from this computer. {service_name} revoked all of their sign-ins too."
+                )
+            } else {
+                format!(
+                    "Removed {total} accounts from this computer. {service_name} revoked {revoked} of their sign-ins; the other {} may still be valid there, so check your {service_name} account settings.",
+                    total - revoked
+                )
+            }
+        }
+    };
+    Notice {
+        kind: NoticeKind::Info,
+        text,
+        link,
+    }
 }
 
 fn open_add(model: &mut Model, service_id: String, existing: Option<String>) -> Vec<Effect> {
@@ -1534,6 +1684,7 @@ pub fn agents_notice(reports: &[AgentReport]) -> Notice {
         return Notice {
             kind: NoticeKind::Info,
             text: format!("{}{extra}", done.join(" ")),
+            link: None,
         };
     }
     let problems = failed
@@ -1549,5 +1700,6 @@ pub fn agents_notice(reports: &[AgentReport]) -> Notice {
     Notice {
         kind: NoticeKind::Error,
         text,
+        link: None,
     }
 }

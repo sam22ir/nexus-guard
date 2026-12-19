@@ -207,9 +207,11 @@ async fn removing_a_service_with_accounts_asks_first_then_removes_everything() {
         1,
         "other services keep their accounts"
     );
+    // The providers are asked after the removal, and the notice says what they said.
+    assert_eq!(h.signin.revoked(), vec!["acme", "acme"]);
     let notice = &h.model.notice.as_ref().unwrap().text;
     assert!(
-        notice.contains("Removed Acme and its 2 accounts"),
+        notice.contains("Removed 2 accounts") && notice.contains("Acme revoked all"),
         "{notice}"
     );
 }
@@ -355,6 +357,10 @@ async fn reset_deletes_added_services_and_their_accounts_but_not_the_old_apps_fi
     );
     assert!(h.secrets.get(&secret_key("acme", &id)).unwrap().is_none());
     assert!(h.model.service("acme").is_none());
+    assert!(
+        h.signin.revoked().is_empty(),
+        "Reset removes this computer's copy only; it asks no provider to revoke"
+    );
     for file in [old, same_folder] {
         assert_eq!(std::fs::read_to_string(file).unwrap(), "{\"old\":true}");
     }

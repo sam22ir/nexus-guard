@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use nexus_auth::{AccountTarget, AuthError, CancelHandle, SignInKind, sign_in_kind};
+use nexus_auth::{AccountTarget, AuthError, CancelHandle, RevokeOutcome, SignInKind, sign_in_kind};
 use nexus_core::accounts::{Account, AccountStore};
 use nexus_core::catalog::{Catalog, Service};
 use nexus_core::secrets::{Secret, SecretStore, secret_key};
@@ -29,6 +29,9 @@ pub struct FakeSignIn {
     outcome: Mutex<Outcome>,
     begin_error: Mutex<Option<AuthError>>,
     begun: Mutex<Vec<String>>,
+    revoke_outcome: Mutex<RevokeOutcome>,
+    revoke_delay: Mutex<Duration>,
+    revoked: Mutex<Vec<String>>,
 }
 
 impl FakeSignIn {
@@ -37,7 +40,25 @@ impl FakeSignIn {
             outcome: Mutex::new(outcome),
             begin_error: Mutex::new(None),
             begun: Mutex::new(Vec::new()),
+            revoke_outcome: Mutex::new(RevokeOutcome::Revoked),
+            revoke_delay: Mutex::new(Duration::ZERO),
+            revoked: Mutex::new(Vec::new()),
         }
+    }
+
+    /// What asking the pretend provider to revoke a sign-in answers from now on.
+    pub fn set_revoke_outcome(&self, outcome: RevokeOutcome) {
+        *self.revoke_outcome.lock().unwrap() = outcome;
+    }
+
+    /// How long the pretend provider takes to answer a revoke.
+    pub fn set_revoke_delay(&self, delay: Duration) {
+        *self.revoke_delay.lock().unwrap() = delay;
+    }
+
+    /// The services `revoke` was called for, in order. Never the record that was sent.
+    pub fn revoked(&self) -> Vec<String> {
+        self.revoked.lock().unwrap().clone()
     }
 
     pub fn set_outcome(&self, outcome: Outcome) {
@@ -74,6 +95,26 @@ impl SignInDriver for FakeSignIn {
                 cancel: CancelHandle::new(),
             }) as Box<dyn Attempt>)
         })
+    }
+
+    fn revoke(&self, service: Service, record: Secret) -> Fut<RevokeOutcome> {
+        // The pretend provider never looks at the record.
+        drop(record);
+        let outcome = self.revoke_now(&service);
+        let delay = *self.revoke_delay.lock().unwrap();
+        Box::pin(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            outcome
+        })
+    }
+}
+
+impl FakeSignIn {
+    fn revoke_now(&self, service: &Service) -> RevokeOutcome {
+        self.revoked.lock().unwrap().push(service.id.clone());
+        *self.revoke_outcome.lock().unwrap()
     }
 }
 

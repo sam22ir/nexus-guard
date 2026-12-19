@@ -615,7 +615,7 @@ fn removing_an_account_needs_a_confirmation() {
         Msg::Removed {
             service: "supabase".to_string(),
             label: "Work".to_string(),
-            result: Ok(()),
+            result: Ok(Revocation::Settled(RevokeResult::Revoked)),
         },
     );
     assert_eq!(m.accounts.len(), 1);

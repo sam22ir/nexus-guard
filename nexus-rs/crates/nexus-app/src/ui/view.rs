@@ -181,16 +181,25 @@ fn banner(notice: &Notice) -> El<'_> {
         NoticeKind::Info => Tone::Accent,
         NoticeKind::Error => Tone::Bad,
     };
-    container(
-        row![
-            text(&notice.text).size(14).width(Length::Fill),
-            button(text("Dismiss").size(13))
+    let mut actions = row![].spacing(8).align_y(Vertical::Center);
+    if let Some(link) = &notice.link {
+        actions = actions.push(
+            button(text(&link.label).size(13))
                 .padding([4, 10])
-                .on_press(Msg::DismissNotice)
+                .on_press(Msg::OpenNoticeLink)
                 .style(style::secondary),
-        ]
-        .spacing(12)
-        .align_y(Vertical::Center),
+        );
+    }
+    actions = actions.push(
+        button(text("Dismiss").size(13))
+            .padding([4, 10])
+            .on_press(Msg::DismissNotice)
+            .style(style::secondary),
+    );
+    container(
+        row![text(&notice.text).size(14).width(Length::Fill), actions]
+            .spacing(12)
+            .align_y(Vertical::Center),
     )
     .padding([10, 14])
     .width(Length::Fill)

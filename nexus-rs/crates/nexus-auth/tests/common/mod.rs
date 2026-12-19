@@ -31,7 +31,19 @@ pub struct Seen {
     pub path: String,
     pub host: String,
     pub body: String,
+    pub authorization: String,
     pub at: Instant,
+}
+
+/// How the fake's `/revoke` answers.
+#[derive(Clone)]
+pub enum RevokeMode {
+    Ok,
+    BadRequest,
+    Unauthorized,
+    ServerError,
+    /// Answer with a redirect to this address.
+    Redirect(String),
 }
 
 #[derive(Clone)]
@@ -52,6 +64,11 @@ pub struct Config {
     pub authorization_endpoint: Option<String>,
     pub token_endpoint: Option<String>,
     pub registration_endpoint: Option<Option<String>>,
+    /// The metadata's `revocation_endpoint`: unset means the fake's own `/revoke`,
+    /// `Some(None)` leaves it out, `Some(Some(url))` advertises that address.
+    pub revocation_endpoint: Option<Option<String>>,
+    pub revoke_mode: RevokeMode,
+    pub revoke_delay: Duration,
     pub pkce_methods: Vec<String>,
     pub scopes_supported: Vec<String>,
     pub challenge: bool,
@@ -84,6 +101,9 @@ impl Default for Config {
             authorization_endpoint: None,
             token_endpoint: None,
             registration_endpoint: None,
+            revocation_endpoint: None,
+            revoke_mode: RevokeMode::Ok,
+            revoke_delay: Duration::ZERO,
             pkce_methods: vec!["S256".into()],
             scopes_supported: vec!["read".into(), "write".into(), "offline_access".into()],
             challenge: true,
@@ -216,6 +236,7 @@ pub fn test_timing() -> Timing {
         request: Duration::from_millis(1500),
         second: Duration::from_millis(10),
         callback_read: Duration::from_millis(300),
+        revoke_request: Duration::from_millis(400),
     }
 }
 
@@ -260,6 +281,11 @@ async fn handle(
             .unwrap_or("")
             .to_string(),
         body: body_text.clone(),
+        authorization: headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string(),
         at: Instant::now(),
     });
     let cfg = state.config.lock().unwrap().clone();
@@ -334,6 +360,11 @@ async fn handle(
                     meta.as_object_mut().unwrap().remove("issuer");
                 }
                 None => {}
+            }
+            match &cfg.revocation_endpoint {
+                Some(Some(url)) => meta["revocation_endpoint"] = json!(url),
+                Some(None) => {}
+                None => meta["revocation_endpoint"] = json!(format!("{origin}/revoke")),
             }
             match &cfg.registration_endpoint {
                 Some(Some(url)) => meta["registration_endpoint"] = json!(url),
@@ -439,6 +470,24 @@ async fn handle(
                     }
                 },
                 _ => fail("unsupported_grant_type"),
+            }
+        }
+        ("POST", "/revoke") => {
+            if !cfg.revoke_delay.is_zero() {
+                tokio::time::sleep(cfg.revoke_delay).await;
+            }
+            match &cfg.revoke_mode {
+                RevokeMode::Ok => (StatusCode::OK, "").into_response(),
+                RevokeMode::BadRequest => json_response(400, json!({ "error": "invalid_request" })),
+                RevokeMode::Unauthorized => {
+                    json_response(401, json!({ "error": "invalid_client" }))
+                }
+                RevokeMode::ServerError => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+                }
+                RevokeMode::Redirect(to) => {
+                    (StatusCode::TEMPORARY_REDIRECT, [("location", to.clone())]).into_response()
+                }
             }
         }
         ("GET", "/sink") => (StatusCode::OK, "sink").into_response(),

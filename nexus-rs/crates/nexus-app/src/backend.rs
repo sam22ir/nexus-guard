@@ -12,17 +12,18 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nexus_auth::{AccountTarget, AuthError, CancelHandle, SignInKind, sign_in_kind};
+use nexus_auth::{AccountTarget, AuthError, CancelHandle, RevokeOutcome, SignInKind, sign_in_kind};
 use nexus_core::accounts::{Account, AccountStore, StoreError};
 use nexus_core::audit::{AuditEntry, AuditLog, DEFAULT_MAX_BYTES};
-use nexus_core::catalog::{Catalog, ServiceKind, normalize_service};
+use nexus_core::catalog::{Catalog, Service, ServiceKind, normalize_service};
 use nexus_core::config_dir::ConfigPaths;
 use nexus_core::custom_services::{self, CatalogSource};
 use nexus_core::policy::Mode;
-use nexus_core::secrets::SecretStore;
+use nexus_core::secrets::{Secret, SecretStore, secret_key};
 
 use nexus_mcp::local::LocalAccess;
 
@@ -30,8 +31,8 @@ use crate::agents::{AgentEnv, AgentId, ConnState, Connection, DetectedAgent, det
 use crate::connect::{self, Action, ConnectError, EntryState, Replace, Target};
 use crate::model::{
     AUDIT_LIMIT, AgentChange, AgentFailure, AgentReport, AttemptInfo, ChangeKind, Effect,
-    FailureKind, Msg, ResetReport, ServiceAction, ServiceInfo, ServiceRemoval, ServiceReport,
-    ServicesLoaded, SignInFailure, SignInHow,
+    FailureKind, Msg, ResetReport, Revocation, RevokeResult, ServiceAction, ServiceInfo,
+    ServiceRemoval, ServiceReport, ServicesLoaded, SignInFailure, SignInHow,
 };
 use crate::prefs::{self, Prefs};
 use crate::server::{self, ServerStatus};
@@ -87,7 +88,13 @@ pub trait Backend: Send + Sync + 'static {
     fn save_prefs(&self, prefs: &Prefs) -> Result<(), String>;
     fn load_accounts(&self) -> Result<Vec<Account>, String>;
     fn set_mode(&self, service: &str, label: &str, mode: Mode) -> Result<(), String>;
-    fn remove_account(&self, service: &str, label: &str) -> Result<(), String>;
+    /// Remove an account and its keychain entry, and keep the saved sign-in in memory so the
+    /// provider can be asked to revoke it. Removing never waits on a provider: the answer
+    /// is a ticket for [`Backend::revoke`], or what is already settled.
+    fn remove_account(&self, service: &str, label: &str) -> Result<Revocation, String>;
+    /// Ask each provider to revoke the sign-ins held under these tickets (label, ticket).
+    /// Best effort, one short try each, never an error.
+    fn revoke(self: Arc<Self>, tickets: Vec<(String, u64)>) -> Fut<Vec<(String, RevokeResult)>>;
     fn read_audit(&self) -> Vec<AuditEntry>;
     fn server_status(&self) -> ServerStatus;
     fn detect_agents(&self) -> Vec<DetectedAgent>;
@@ -228,6 +235,16 @@ pub async fn run_effect(backend: Arc<dyn Backend>, effect: Effect) -> Option<Msg
                 result,
             })
         }
+        Effect::Revoke {
+            service_name,
+            tickets,
+        } => {
+            let results = backend.revoke(tickets).await;
+            Some(Msg::Revoked {
+                service_name,
+                results,
+            })
+        }
         Effect::BeginSignIn {
             req,
             service,
@@ -327,6 +344,10 @@ pub struct RealBackend {
     fetcher: Arc<dyn Fetcher>,
     github_ready: bool,
     attempts: Mutex<HashMap<u64, Pending>>,
+    /// Saved sign-ins of accounts just removed, waiting to be sent to their provider for
+    /// revocation. In memory only, never in a message or an effect, gone once used.
+    revocable: Mutex<HashMap<u64, (Service, Secret)>>,
+    next_ticket: AtomicU64,
 }
 
 impl RealBackend {
@@ -345,6 +366,57 @@ impl RealBackend {
             fetcher: parts.fetcher,
             github_ready: parts.github_ready,
             attempts: Mutex::new(HashMap::new()),
+            revocable: Mutex::new(HashMap::new()),
+            next_ticket: AtomicU64::new(1),
+        }
+    }
+
+    fn revocable(&self) -> std::sync::MutexGuard<'_, HashMap<u64, (Service, Secret)>> {
+        self.revocable
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Remove one account, deleting its keychain entry first (if the keychain refuses, the
+    /// account stays and nothing else happens). What the keychain held is read before it is
+    /// deleted, so the provider can be asked to revoke it afterwards.
+    fn remove_one(
+        &self,
+        store: &mut AccountStore,
+        service: &str,
+        label: &str,
+    ) -> Result<Revocation, StoreError> {
+        let wanted = label.trim().to_lowercase();
+        let saved = store
+            .accounts()
+            .iter()
+            .find(|a| a.service == service && a.label.to_lowercase() == wanted)
+            .and_then(|a| {
+                self.secrets
+                    .get(&secret_key(&a.service, &a.id))
+                    .ok()
+                    .flatten()
+            });
+        store.remove(&*self.secrets, service, label)?;
+        Ok(self.revocation_of(service, saved))
+    }
+
+    /// What can be done about the provider's copy of a sign-in that was just deleted here.
+    fn revocation_of(&self, service: &str, saved: Option<Secret>) -> Revocation {
+        // GitHub's revoke calls need the app's client secret; a public device-flow client has
+        // none, and Nexus does not embed one. The user does it on github.com.
+        if service == "github" {
+            return Revocation::Settled(RevokeResult::GithubManual);
+        }
+        let known = self.catalog.current().get(service).cloned();
+        match (saved, known) {
+            (Some(secret), Some(found)) => {
+                let ticket = self.next_ticket.fetch_add(1, Ordering::SeqCst);
+                self.revocable().insert(ticket, (found, secret));
+                Revocation::Ask(ticket)
+            }
+            // No readable sign-in, or a service that is no longer known: nothing to send.
+            _ => Revocation::Settled(RevokeResult::OnlyHere),
         }
     }
 
@@ -549,8 +621,11 @@ impl Backend for RealBackend {
             .map(|a| a.label.clone())
             .collect();
         for label in labels {
-            match store.remove(&*self.secrets, &id, &label) {
-                Ok(_) => removal.removed_accounts.push(label),
+            match self.remove_one(&mut store, &id, &label) {
+                Ok(revocation) => {
+                    removal.revocations.push((label.clone(), revocation));
+                    removal.removed_accounts.push(label);
+                }
                 Err(e) => {
                     removal.error = Some(format!(
                         "Could not remove the account {label}: {}",
@@ -585,11 +660,33 @@ impl Backend for RealBackend {
             .map_err(store_text)
     }
 
-    fn remove_account(&self, service: &str, label: &str) -> Result<(), String> {
-        self.store()?
-            .remove(&*self.secrets, service, label)
-            .map(|_| ())
+    fn remove_account(&self, service: &str, label: &str) -> Result<Revocation, String> {
+        let service = normalize_service(service);
+        let mut store = self.store()?;
+        self.remove_one(&mut store, &service, label)
             .map_err(store_text)
+    }
+
+    fn revoke(self: Arc<Self>, tickets: Vec<(String, u64)>) -> Fut<Vec<(String, RevokeResult)>> {
+        Box::pin(async move {
+            let mut results = Vec::new();
+            // One at a time: each has its own short limit, and the accounts are already
+            // gone, so nothing waits on this but the notice.
+            for (label, ticket) in tickets {
+                let held = self.revocable().remove(&ticket);
+                let result = match held {
+                    None => RevokeResult::OnlyHere,
+                    Some((service, record)) => match self.signin.revoke(service, record).await {
+                        RevokeOutcome::Revoked => RevokeResult::Revoked,
+                        RevokeOutcome::NotOffered => RevokeResult::NotOffered,
+                        RevokeOutcome::NoAnswer => RevokeResult::NoAnswer,
+                        RevokeOutcome::Refused => RevokeResult::OnlyHere,
+                    },
+                };
+                results.push((label, result));
+            }
+            results
+        })
     }
 
     fn read_audit(&self) -> Vec<AuditEntry> {
