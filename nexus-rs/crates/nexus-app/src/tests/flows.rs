@@ -458,12 +458,22 @@ async fn a_reset_stops_before_deleting_files_if_the_keychain_refuses() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_theme_is_saved_and_a_damaged_settings_file_means_defaults() {
+    // The save runs on a blocking thread and sends nothing back, so wait for the file
+    // itself (a fixed pause failed on a busy machine).
+    async fn saved(h: &Harness, theme: ThemePref) {
+        for _ in 0..250 {
+            if h.backend.load_prefs().theme == theme {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     let mut h = Harness::new();
     h.send(Msg::SetTheme(ThemePref::Light));
-    h.settle().await;
+    saved(&h, ThemePref::Light).await;
     assert_eq!(h.backend.load_prefs().theme, ThemePref::Light);
     h.send(Msg::SetTheme(ThemePref::Dark));
-    h.settle().await;
+    saved(&h, ThemePref::Dark).await;
     assert_eq!(h.backend.load_prefs().theme, ThemePref::Dark);
 
     std::fs::write(prefs::prefs_path(&h.paths), "{ not json").unwrap();
