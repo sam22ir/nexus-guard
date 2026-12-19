@@ -6,7 +6,7 @@ Status: **M1 to M7 are built** (`nexus-core`, `nexus-mcp`, `nexus-auth`, the ice
 
 ```sh
 cd nexus-rs
-cargo test                       # core + mcp + auth; 1 more test needs a real keychain
+cargo test --workspace           # core, mcp, auth and the app; the live keychain test is #[ignore]
 cargo test -- --ignored          # the live keychain round trip
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check

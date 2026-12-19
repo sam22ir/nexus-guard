@@ -8,7 +8,7 @@ One program, `nexus` (`nexus.exe` on Windows). With no arguments it opens the co
 
 | System | Bundle | Notes |
 |---|---|---|
-| Linux | `nexus-guard-<version>-linux-<arch>.tar.gz` with `nexus`, `nexus-guard.desktop`, `icons/hicolor/` (the launcher icon), `README.txt` | Needs `libsecret` (the keychain) and a Secret Service such as GNOME Keyring or KWallet running. |
+| Linux | `nexus-guard-<version>-linux-<arch>.tar.gz` with `nexus`, `nexus-guard.desktop`, `icons/hicolor/` (the launcher icon), `README.txt` | Needs a running Secret Service over D-Bus (GNOME Keyring or KWallet) for the keychain. No `libsecret` library is linked or needed. |
 | macOS | `nexus-guard-<version>-macos-<arch>.tar.gz` with `Nexus Guard.app` (`Contents/MacOS/nexus`, `Contents/Resources/icon.icns`, `Info.plist`) | Unsigned, so Gatekeeper asks the person to allow it. |
 | Windows | `nexus-guard-<version>-windows-x64.zip` with `nexus.exe`, `README.txt` | Unsigned, so SmartScreen warns. The icon is inside `nexus.exe` (a resource added by `crates/nexus-app/build.rs`). |
 

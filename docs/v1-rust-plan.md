@@ -208,7 +208,7 @@ Supabase goes through the generic code with its fixed addresses (authorization a
 
 ### Not verified in M3
 
-Everything that needs a real provider: real discovery documents for the 24 services, Supabase's registration endpoint, GitHub's token lifetime and refresh, the live `tools/list` for GitHub and Supabase (the allowlist checks in M2), and a real browser landing on the loopback page. `docs/m3-manual-test.md` has the steps. CI on macOS and Windows has not run on this branch either.
+Everything that needs a real provider: real discovery documents for the 24 services, Supabase's registration endpoint, GitHub's token lifetime and refresh, the live `tools/list` for GitHub and Supabase (the allowlist checks in M2), and a real browser landing on the loopback page. `docs/m3-manual-test.md` has the steps. CI runs fmt, clippy and the tests on Linux, macOS and Windows and is green on all three (checked in the final review, 2026-12-19; see "Final review" below).
 
 ## M4 decisions (2026-12-18)
 
