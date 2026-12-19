@@ -3,7 +3,7 @@
 
 use nexus_core::audit::AuditEntry;
 
-use crate::agents::{AgentId, CallSummary, call_summary};
+use crate::agents::{AgentId, CallSummary, Connection, call_summary};
 use crate::model::{Model, ServiceInfo};
 
 /// Services matching the search box, those with accounts first, then by name.
@@ -81,6 +81,7 @@ pub struct AgentRow {
     pub installed: bool,
     pub found: String,
     pub summary: CallSummary,
+    pub connection: Connection,
 }
 
 pub fn agent_rows(model: &Model) -> Vec<AgentRow> {
@@ -93,6 +94,7 @@ pub fn agent_rows(model: &Model) -> Vec<AgentRow> {
                 installed: detected.is_some_and(|d| d.installed),
                 found: detected.map_or_else(|| "checking…".to_string(), |d| d.found.clone()),
                 summary: call_summary(&model.audit, id),
+                connection: detected.map_or_else(Connection::unknown, |d| d.connection.clone()),
             }
         })
         .collect()

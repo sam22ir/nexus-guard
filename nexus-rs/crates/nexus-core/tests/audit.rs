@@ -12,6 +12,7 @@ fn record(op: &str) -> AuditRecord {
         operation: op.to_string(),
         decision: Verdict::Allow,
         reason: "read".to_string(),
+        check: false,
     }
 }
 

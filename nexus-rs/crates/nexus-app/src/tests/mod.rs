@@ -2,7 +2,10 @@
 //! temporary folder, the in-memory keychain and a pretend provider), and the widgets through
 //! `iced_test`'s headless simulator.
 
+mod connect;
 mod flows;
 mod harness;
 mod logic;
+mod service;
+mod update;
 mod widgets;

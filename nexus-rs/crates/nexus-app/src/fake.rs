@@ -226,6 +226,26 @@ fn rfc3339_utc(secs: u64) -> String {
     )
 }
 
+/// A believable home for `--demo`: Claude Code and Codex look installed, and Claude Code's
+/// settings still have a `nexus` entry for the old Node server on port 3939, so the Agents
+/// screen has something to replace. Writes only inside `home`, which is a demo folder.
+#[cfg(feature = "demo")]
+pub fn seed_demo_home(home: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(home.join(".claude")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(home.join(".codex")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{
+  "theme": "dark",
+  "mcpServers": {
+    "nexus": { "type": "http", "url": "http://127.0.0.1:3939/mcp" }
+  }
+}
+"#,
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// Sample accounts, modes and activity for `--demo`, written into the (temporary) config
 /// folder and the in-memory keychain. Does nothing if the folder already has accounts.
 #[cfg(feature = "demo")]
@@ -385,6 +405,7 @@ pub fn seed_demo_data(
             operation: operation.to_string(),
             decision,
             reason: reason.to_string(),
+            check: false,
         };
         body.push_str(&serde_json::to_string(&entry).map_err(|e| e.to_string())?);
         body.push('\n');
@@ -392,4 +413,179 @@ pub fn seed_demo_data(
     create_private_dir_all(&paths.dir()).map_err(|e| e.to_string())?;
     atomic_write(&paths.audit(), body.as_bytes()).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+// ---- login service ---------------------------------------------------------------------
+
+use crate::service::{CommandResult, CommandRunner, ServiceControl, ServiceState};
+
+/// A command runner that runs nothing: it records every call and answers from a script.
+/// An answer is picked by the first rule whose text is contained in `program args...`;
+/// with no matching rule the command succeeds with no output.
+#[derive(Default)]
+pub struct FakeRunner {
+    calls: Mutex<Vec<String>>,
+    rules: Mutex<Vec<(String, CommandResult)>>,
+}
+
+impl FakeRunner {
+    pub fn new() -> FakeRunner {
+        FakeRunner::default()
+    }
+
+    /// Answer commands whose text contains `pattern` with `result`.
+    pub fn when(&self, pattern: &str, result: CommandResult) {
+        self.rules
+            .lock()
+            .unwrap()
+            .push((pattern.to_string(), result));
+    }
+
+    /// Every command run so far, as `program arg arg`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl CommandRunner for std::sync::Arc<FakeRunner> {
+    fn run(&self, program: &str, args: &[String]) -> CommandResult {
+        let line = std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.calls.lock().unwrap().push(line.clone());
+        self.rules
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(pattern, _)| line.contains(pattern))
+            .map(|(_, result)| result.clone())
+            .unwrap_or(CommandResult {
+                ok: true,
+                ..CommandResult::default()
+            })
+    }
+}
+
+/// A login service that is only a few flags. For the panel's tests and `--demo`.
+pub struct FakeServiceControl {
+    state: Mutex<ServiceState>,
+    calls: Mutex<Vec<String>>,
+    fail_with: Mutex<Option<String>>,
+}
+
+impl FakeServiceControl {
+    pub fn new(state: ServiceState) -> FakeServiceControl {
+        FakeServiceControl {
+            state: Mutex::new(state),
+            calls: Mutex::new(Vec::new()),
+            fail_with: Mutex::new(None),
+        }
+    }
+
+    /// Every call so far: `register(start)`, `start`, `stop`, `unregister`.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The next register/start/stop/unregister fails with this text.
+    pub fn fail_next(&self, message: &str) {
+        *self.fail_with.lock().unwrap() = Some(message.to_string());
+    }
+
+    pub fn set_state(&self, state: ServiceState) {
+        *self.state.lock().unwrap() = state;
+    }
+
+    fn record(&self, call: &str) -> Result<(), String> {
+        self.calls.lock().unwrap().push(call.to_string());
+        match self.fail_with.lock().unwrap().take() {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
+    }
+}
+
+impl ServiceControl for FakeServiceControl {
+    fn state(&self) -> ServiceState {
+        self.state.lock().unwrap().clone()
+    }
+
+    fn register(&self, start: bool) -> Result<(), String> {
+        self.record(&format!("register({start})"))?;
+        *self.state.lock().unwrap() = ServiceState::Registered {
+            running: start,
+            up_to_date: true,
+        };
+        Ok(())
+    }
+
+    fn start(&self) -> Result<(), String> {
+        self.record("start")?;
+        let mut state = self.state.lock().unwrap();
+        if let ServiceState::Registered { running, .. } = &mut *state {
+            *running = true;
+        }
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        self.record("stop")?;
+        let mut state = self.state.lock().unwrap();
+        if let ServiceState::Registered { running, .. } = &mut *state {
+            *running = false;
+        }
+        Ok(())
+    }
+
+    fn unregister(&self) -> Result<(), String> {
+        self.record("unregister")?;
+        *self.state.lock().unwrap() = ServiceState::NotRegistered;
+        Ok(())
+    }
+}
+
+/// Serves fixture files for update checks and records what was asked for. It never touches
+/// the network.
+#[derive(Default)]
+pub struct FakeFetcher {
+    files: Mutex<std::collections::HashMap<String, Result<Vec<u8>, String>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl FakeFetcher {
+    pub fn new() -> FakeFetcher {
+        FakeFetcher::default()
+    }
+
+    pub fn serve(&self, url: &str, body: &[u8]) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(url.to_string(), Ok(body.to_vec()));
+    }
+
+    pub fn fail(&self, url: &str, why: &str) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(url.to_string(), Err(why.to_string()));
+    }
+
+    /// Every address asked for, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl crate::update::Fetcher for FakeFetcher {
+    fn get<'a>(&'a self, url: &'a str) -> crate::update::Fut<'a, Result<Vec<u8>, String>> {
+        self.asked.lock().unwrap().push(url.to_string());
+        let found = self.files.lock().unwrap().get(url).cloned();
+        Box::pin(async move {
+            found.unwrap_or_else(|| {
+                Err("The update server did not give the information.".to_string())
+            })
+        })
+    }
 }

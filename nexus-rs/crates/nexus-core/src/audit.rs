@@ -2,7 +2,9 @@
 //! object per line, size-capped with one rotated generation (`audit.jsonl.1`).
 //!
 //! A line has exactly these fields: `ts`, `agent`, `service`, `account`, `operation`,
-//! `decision`, `reason`. It never holds call arguments, tokens or provider output, and the
+//! `decision`, `reason`, plus `check: true` on a line written by `nexus.request_access`
+//! (the field is absent otherwise). A `check` line means "this call would have been
+//! allowed (or was refused) if asked"; nothing ran. It never holds call arguments, tokens or provider output, and the
 //! text fields an agent controls are length-capped and kept to one line.
 
 use std::io::{self, Write};
@@ -32,6 +34,8 @@ pub struct AuditRecord {
     pub operation: String,
     pub decision: Verdict,
     pub reason: String,
+    /// The line comes from `nexus.request_access`: nothing ran.
+    pub check: bool,
 }
 
 /// A line as read back.
@@ -44,6 +48,10 @@ pub struct AuditEntry {
     pub operation: String,
     pub decision: Verdict,
     pub reason: String,
+    /// `true` for a line written by `nexus.request_access` (nothing ran). Older lines have
+    /// no such field and read as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
 }
 
 pub struct AuditLog {
@@ -84,6 +92,7 @@ impl AuditLog {
             operation: tidy(&record.operation, MAX_FIELD_CHARS),
             decision: record.decision,
             reason: tidy(&record.reason, MAX_REASON_CHARS),
+            check: record.check,
         };
         let mut line = serde_json::to_vec(&entry).map_err(io::Error::other)?;
         line.push(b'\n');

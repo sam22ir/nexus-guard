@@ -2,7 +2,7 @@
 
 The Rust rebuild of Nexus (v1): a local bucket of services, each with several signed-in accounts. See `docs/v1-rust-plan.md` for the plan. This folder is its own Cargo workspace and does not touch `src-tauri/`, `mcp/` or `src/`.
 
-Status: **M1 (`nexus-core`), M2 (`nexus-mcp`, `nexus serve`), M3 (`nexus-auth`, built and tested with fakes; the real-account run is still to do) and M4 (the iced control panel in `nexus-app`)**.
+Status: **M1 (`nexus-core`), M2 (`nexus-mcp`, `nexus serve`), M3 (`nexus-auth`, built and tested with fakes; the real-account run is still to do), M4 (the iced control panel in `nexus-app`) and M5 (agent connect, the login service, unsigned packaging scripts, update checking; nothing yet run against a real agent or service manager)**.
 
 ```sh
 cd nexus-rs
@@ -10,11 +10,15 @@ cargo test                       # core + mcp + auth; 1 more test needs a real k
 cargo test -- --ignored          # the live keychain round trip
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-cargo run -p nexus-app -- serve  # the MCP server, in the foreground (Ctrl-C to stop)
 cargo run -p nexus-app           # the control panel (no arguments)
+cargo run -p nexus-app -- serve  # the MCP server, in the foreground (Ctrl-C to stop); a developer's way in
 ```
 
+A person does not need a terminal: open the panel, press "Set up the Nexus server" (it registers a login service and starts it), then tick or press Connect for each agent. `nexus serve` in the foreground is only for development; the panel's "Start" refuses while another server already answers.
+
 `nexus serve` listens on 127.0.0.1 on a random port chosen at first run. The port and a random bearer token are kept in `local-server.json` in the config folder (`0600`); the token is never printed.
+
+The config folder is `~/.config/nexus-guard/v1` on Linux (`~/Library/Application Support/nexus-guard/v1` on macOS, `%APPDATA%\nexus-guard\v1` on Windows), a subfolder of the old Node/Tauri app's folder so the two never share a file. `NEXUS_CONFIG_DIR` overrides it, used as given.
 
 ## Built (`crates/nexus-core`)
 
@@ -84,15 +88,27 @@ NEXUS_CONFIG_DIR=/tmp/nexus-demo ICED_BACKEND=tiny-skia \
 
 `--demo`, `--tour` and `--scale <percent>` (draw at 200% to check a HiDPI layout) exist only when built with `--features demo`, and `--demo` refuses to start unless `NEXUS_CONFIG_DIR` is set. Nothing in a release build can switch the fakes on.
 
+## Built (`nexus-app`, M5)
+
+| Module | What it does |
+|---|---|
+| `connect` | Writes and removes the `nexus` entry in each agent's own settings file (Claude Code, Codex, OpenCode, Cursor, Gemini CLI): direct edit, `0600` backup, replace-old-entry only after the user says so, idempotent, other entries untouched |
+| `service` | The login service: pure generators for a systemd user unit, a launchd agent and a Windows scheduled task; `ServiceControl` (set up, start, stop, remove) over a `CommandRunner` that tests fake |
+| `update` | Update checking: a signed release manifest, `ring` Ed25519, newer-only, link to the release page, nothing downloaded. The key and address are empty constants, NOT SET |
+| `guard` | In tests, any write to a path outside the temp folder, and any real command, panics |
+| `packaging/` | Unsigned bundle and smoke-test scripts for Linux, macOS and Windows (`packaging/README.md`) |
+
+Manual checks that need a real agent or service manager: `docs/m5-manual-test.md`.
+
 ## Not built
 
-- Registering `nexus serve` as a login service (M5). It runs in the foreground only.
 - Reusing an upstream session between calls: each call does its own handshake.
 - A real sign-in against a real provider: only fakes were used (`docs/m3-manual-test.md` has the steps). The Supabase publishable-key paste flow was dropped on purpose.
 - Revoking a token at the provider when an account is removed.
 - Sharing a refresh between the app and `nexus serve` at the same instant (the lock is per process).
-- Writing agent config files (the Agents screen only shows a snippet to copy), installers, signing and auto-update (M5).
-- Loading or saving user-added services (`custom-services.json` has a path but no reader or writer).
+- Installers (`.msi`, `.dmg`, `.AppImage`), code signing, and downloading or installing an update: the app only checks for one and links to its page. No signing key or update key exists yet (M5 leftovers, listed in `packaging/README.md`).
+- Any run against a real agent, a real systemd, launchd or Task Scheduler, or on macOS or Windows (M5 wrote it and tested it against fakes and temp folders).
+- Loading or saving user-added services (`added-services.json` has a path but no reader or writer).
 - Per-account resource limits, environments, Guard overrides and the cost axis (out of v1).
 - Zeroizing secrets in memory.
 - Windows file ACLs: `0600` only applies on Unix; elsewhere files inherit the folder's permissions.
@@ -125,5 +141,7 @@ Old Rust tests (`src-tauri/src/mcp_oauth.rs`, `github_auth.rs`) and where each w
 New in M3 (no old equivalent): wrong state, strays, replay, cancel and deadline on the loopback page; redirects refused with nothing sent on; oversize bodies; request timeouts; `expires_in` shapes; two calls refreshing once; no secret in any error or `Debug`; a stored record cannot redirect a refresh token; the gateway's refresh hook (`nexus-core/tests/refresh_hook.rs`); `Secret::redact` field masking.
 
 Tests are in `crates/nexus-mcp/tests/`: `e2e.rs` (a JSON-RPC session over HTTP against a fake upstream MCP server and a fake secret store), `http_surface.rs` (the nine `local-origin` behaviours, token, healthz, bad bodies), `local_access.rs` and `upstream.rs`. The shared fakes are in `tests/common/mod.rs`.
+
+M5 tests: `src/tests/connect.rs` (config writers: replace, backup, `0600`, idempotent re-run, symlinks, JSON that cannot be edited), `src/tests/service.rs` (service files as text, fake service manager and runner), `src/tests/update.rs` (accept, tampered, wrong key, older version, not configured), the flows and widgets for the new screens, and `tests/serve_smoke.rs`, which starts the real `nexus serve` against a temp folder.
 
 Only Linux has been run so far; permission tests are `cfg(unix)`. CI now runs fmt, clippy and the tests of this workspace on Linux, macOS and Windows.

@@ -768,6 +768,36 @@ fn request_access_answers_allow_or_block_without_running_the_tool() {
     assert_eq!(plain, json!({ "decision": "block", "reason": "no" }));
 }
 
+/// NEW (M5): a `request_access` line is written (so a probing agent shows up in Activity)
+/// but marked `check: true`, so the log can tell "asked whether" from "ran". An `execute`
+/// line carries no such field.
+#[test]
+fn request_access_lines_are_marked_as_checks_and_execute_lines_are_not() {
+    let f = one_linear();
+    f.gateway
+        .request_access(&req("linear", Some("work"), "list_issues", json!({})));
+    f.gateway
+        .request_access(&req("linear", Some("work"), "add_comment", json!({})));
+    let ran = f
+        .gateway
+        .execute(&req("linear", Some("work"), "list_issues", json!({})));
+    assert!(matches!(ran, Outcome::Executed(_)));
+    let lines = f.audit_lines();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0]["decision"], "allow");
+    assert_eq!(lines[0]["check"], true, "an allowed check is marked");
+    assert_eq!(lines[1]["decision"], "block");
+    assert_eq!(lines[1]["check"], true, "a refused check is marked");
+    assert_eq!(lines[2]["decision"], "allow");
+    assert!(
+        lines[2].get("check").is_none(),
+        "a real call has no check field"
+    );
+    // Old lines (no field) still read back, as not a check.
+    let entry: nexus_core::audit::AuditEntry = serde_json::from_value(lines[2].clone()).unwrap();
+    assert!(!entry.check);
+}
+
 /// Node: NEW (found in review): `request_access` must not say allow for an account that
 /// `execute` would refuse as not signed in, native services included.
 #[test]

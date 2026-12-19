@@ -143,6 +143,7 @@ fn request() -> ExecuteRequest {
         account: Some("work".into()),
         operation: "list_issues".into(),
         arguments: json!({}),
+        check: false,
     }
 }
 

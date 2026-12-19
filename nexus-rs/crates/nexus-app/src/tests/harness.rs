@@ -15,8 +15,12 @@ use tokio::sync::mpsc;
 
 use crate::agents::AgentEnv;
 use crate::backend::{Backend, Clock, Parts, RealBackend, run_effect};
-use crate::fake::{FakeSignIn, ManualClock, Outcome, RecordingOpener};
+use crate::fake::{
+    FakeFetcher, FakeServiceControl, FakeSignIn, ManualClock, Outcome, RecordingOpener,
+};
 use crate::model::{Effect, Model, Msg, update};
+use crate::service::ServiceState;
+use crate::update::UpdateConfig;
 
 pub const START_TIME: u64 = 1_800_000_000;
 
@@ -28,6 +32,9 @@ pub struct Harness {
     pub signin: Arc<FakeSignIn>,
     pub opener: Arc<RecordingOpener>,
     pub clock: Arc<ManualClock>,
+    pub service: Arc<FakeServiceControl>,
+    /// The temporary home folder agent settings are written into.
+    pub home: std::path::PathBuf,
     /// Everything the model asked to put on the clipboard.
     pub copied: Vec<String>,
     tx: mpsc::UnboundedSender<Msg>,
@@ -49,7 +56,26 @@ impl Harness {
         Self::build(Some(secrets), true)
     }
 
+    /// A backend whose update check uses `updates` and reads its files from `fetcher`.
+    pub fn with_updates(updates: UpdateConfig, fetcher: Arc<FakeFetcher>) -> Harness {
+        Self::build_with(None, true, updates, fetcher)
+    }
+
     fn build(custom: Option<Arc<dyn SecretStore>>, github_ready: bool) -> Harness {
+        // Like a release build today: no key and no address, so no check is made.
+        let unset = UpdateConfig {
+            public_key_b64: String::new(),
+            manifest_url: String::new(),
+        };
+        Self::build_with(custom, github_ready, unset, Arc::new(FakeFetcher::new()))
+    }
+
+    fn build_with(
+        custom: Option<Arc<dyn SecretStore>>,
+        github_ready: bool,
+        updates: UpdateConfig,
+        fetcher: Arc<FakeFetcher>,
+    ) -> Harness {
         let dir = TempDir::new().unwrap();
         let paths = ConfigPaths::new(dir.path().join("nexus-guard"));
         let secrets = MemorySecretStore::new();
@@ -58,13 +84,23 @@ impl Harness {
         }));
         let opener = Arc::new(RecordingOpener::default());
         let clock = Arc::new(ManualClock(AtomicU64::new(START_TIME)));
+        let service = Arc::new(FakeServiceControl::new(ServiceState::NotRegistered));
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
         let backend = Arc::new(RealBackend::new(Parts {
             paths: paths.clone(),
             secrets: custom.unwrap_or_else(|| Arc::new(secrets.clone())),
             signin: signin.clone(),
             opener: opener.clone(),
             clock: clock.clone(),
-            agents: AgentEnv::default(),
+            agents: AgentEnv {
+                home: Some(home.clone()),
+                ..AgentEnv::default()
+            },
+            service: service.clone(),
+            server_wait: Duration::ZERO,
+            updates: updates.clone(),
+            fetcher: fetcher.clone(),
             github_ready,
         }));
         let model = Model::new(
@@ -81,10 +117,20 @@ impl Harness {
             signin,
             opener,
             clock,
+            service,
+            home,
             copied: Vec::new(),
             tx,
             rx,
             _dir: dir,
+        }
+    }
+
+    /// The agent folders the backend sees: only the temporary home.
+    pub fn backend_env(&self) -> AgentEnv {
+        AgentEnv {
+            home: Some(self.home.clone()),
+            ..AgentEnv::default()
         }
     }
 
