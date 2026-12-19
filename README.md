@@ -28,7 +28,7 @@ cargo run -p nexus-app                 # open the control panel
 cargo run -p nexus-app -- serve        # run the server in the foreground, for development (Ctrl-C stops it)
 ```
 
-Linux: the keychain needs a running Secret Service (GNOME Keyring or KWallet) when you run the program. Building the program needs `pkg-config` and the X11 and xkbcommon development files (on Debian and Ubuntu: `sudo apt-get install pkg-config libx11-dev libxkbcommon-dev`). macOS and Windows need nothing beyond Rust.
+Linux: building needs no system development packages (the window and keychain libraries are loaded when the program runs). Running it needs X11 or Wayland with the xkbcommon library, and the keychain needs a running Secret Service (GNOME Keyring or KWallet). macOS and Windows need nothing beyond Rust.
 
 Try the panel without touching a real keychain or provider, using the `demo` feature (off in release builds):
 

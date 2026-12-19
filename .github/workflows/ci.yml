@@ -43,14 +43,8 @@ jobs:
         with:
           workspaces: nexus-rs
 
-      # The program loads the window libraries when it runs, but the build scripts of the
-      # windowing crates look for these development files.
-      - name: Linux build packages
-        if: startsWith(matrix.os, 'ubuntu')
-        working-directory: .
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxkbcommon-dev libwayland-dev
+      # No system development packages are needed on Linux: the window, keyboard and
+      # keychain libraries are loaded when the program runs, not linked at build time.
 
       - run: cargo fmt --all --check
 

@@ -25,7 +25,7 @@ cargo test --workspace
 
 A full build takes several GB of disk. If you keep more than one checkout, share the build with `CARGO_TARGET_DIR=<a folder outside the checkout>`.
 
-Linux needs `pkg-config` and the X11 and xkbcommon development files to build (Debian and Ubuntu: `sudo apt-get install pkg-config libx11-dev libxkbcommon-dev`), and a running Secret Service when you run the program. One test, the real keychain round trip, is ignored by default: `cargo test -p nexus-core -- --ignored` runs it against your real keychain under a test service name.
+Linux needs no system development packages to build, and needs X11 or Wayland, xkbcommon and a running Secret Service when you run the program. One test, the real keychain round trip, is ignored by default: `cargo test -p nexus-core -- --ignored` runs it against your real keychain under a test service name.
 
 ## Run the control panel without real accounts
 
