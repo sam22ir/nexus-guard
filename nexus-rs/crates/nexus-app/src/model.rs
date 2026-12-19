@@ -62,6 +62,29 @@ pub struct ServiceInfo {
     pub host: Option<String>,
     /// Why "Add account" is not available, if it is not.
     pub unavailable: Option<String>,
+    /// Added by the user (and so removable), not one Nexus ships with.
+    pub custom: bool,
+}
+
+/// The services list as the backend reads it now, and why the user's own services were
+/// left out of it, if they were (a damaged `added-services.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicesLoaded {
+    pub services: Vec<ServiceInfo>,
+    pub problem: Option<String>,
+}
+
+/// What removing an added service did. Accounts go first, one by one; the service entry
+/// goes only after every account is gone, so a keychain that refuses leaves a service the
+/// panel still lists and can retry.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServiceRemoval {
+    /// Labels of the accounts that were removed (each with its keychain entry).
+    pub removed_accounts: Vec<String>,
+    /// Why it stopped, in plain words, if it did.
+    pub error: Option<String>,
+    /// The service itself is no longer in `added-services.json`.
+    pub entry_removed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +229,23 @@ pub enum Msg {
         result: Result<ServiceReport, String>,
     },
 
+    ServicesLoaded(ServicesLoaded),
+    /// Open the "Add a service" form.
+    OpenAddService,
+    ServiceNameInput(String),
+    ServiceUrlInput(String),
+    AddServiceSubmit,
+    /// The new service, or why it was refused.
+    ServiceAdded(Result<ServiceInfo, String>),
+    /// Remove a service the user added. With accounts it asks first.
+    AskRemoveService(String),
+    ConfirmRemoveService,
+    ServiceRemoved {
+        id: String,
+        name: String,
+        result: ServiceRemoval,
+    },
+
     ServiceSearch(String),
     SelectService(String),
     /// `existing` is the label of an account to sign in to again.
@@ -279,6 +319,14 @@ pub enum Msg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     LoadAccounts,
+    LoadServices,
+    AddService {
+        name: String,
+        url: String,
+    },
+    RemoveService {
+        id: String,
+    },
     LoadAudit,
     LoadServer,
     LoadAgents,
@@ -364,9 +412,25 @@ pub struct AddDialog {
     pub phase: AddPhase,
 }
 
+/// The "Add a service" form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddServiceDialog {
+    pub name: String,
+    pub url: String,
+    pub error: Option<String>,
+    /// Submitted and waiting for the answer.
+    pub busy: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
     Add(AddDialog),
+    AddService(AddServiceDialog),
+    ConfirmRemoveService {
+        id: String,
+        name: String,
+        accounts: usize,
+    },
     ConfirmRemove {
         service: String,
         service_name: String,
@@ -386,6 +450,8 @@ pub struct Model {
     pub prefs: Prefs,
     pub config_dir: String,
     pub services: Vec<ServiceInfo>,
+    /// Why the services the user added are not in the list (a damaged file).
+    pub services_problem: Option<String>,
     pub accounts: Vec<Account>,
     pub accounts_error: Option<String>,
     pub service_search: String,
@@ -425,6 +491,7 @@ impl Model {
             prefs,
             config_dir,
             services,
+            services_problem: None,
             accounts: Vec::new(),
             accounts_error: None,
             service_search: String::new(),
@@ -451,6 +518,7 @@ impl Model {
     /// What to load when the window opens.
     pub fn startup_effects() -> Vec<Effect> {
         vec![
+            Effect::LoadServices,
             Effect::LoadAccounts,
             Effect::LoadAudit,
             Effect::LoadServer,
@@ -511,7 +579,7 @@ impl Model {
 
     fn reload_for(&self, screen: Screen) -> Vec<Effect> {
         match screen {
-            Screen::Services => vec![Effect::LoadAccounts],
+            Screen::Services => vec![Effect::LoadServices, Effect::LoadAccounts],
             Screen::Activity => vec![Effect::LoadAudit],
             Screen::Agents => vec![
                 Effect::LoadServer,
@@ -520,6 +588,7 @@ impl Model {
                 Effect::LoadAudit,
             ],
             Screen::FirstRun => vec![
+                Effect::LoadServices,
                 Effect::LoadServer,
                 Effect::LoadService,
                 Effect::LoadAgents,
@@ -638,6 +707,52 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
             model.agents = agents;
             Vec::new()
         }
+
+        Msg::ServicesLoaded(loaded) => {
+            model.services = loaded.services;
+            model.services_problem = loaded.problem;
+            keep_selection_visible(model);
+            Vec::new()
+        }
+        Msg::OpenAddService => {
+            if model.dialog.is_none() {
+                model.dialog = Some(Dialog::AddService(AddServiceDialog {
+                    name: String::new(),
+                    url: String::new(),
+                    error: None,
+                    busy: false,
+                }));
+            }
+            Vec::new()
+        }
+        Msg::ServiceNameInput(text) => {
+            if let Some(Dialog::AddService(form)) = &mut model.dialog
+                && !form.busy
+            {
+                form.name = text;
+                form.error = None;
+            }
+            Vec::new()
+        }
+        Msg::ServiceUrlInput(text) => {
+            if let Some(Dialog::AddService(form)) = &mut model.dialog
+                && !form.busy
+            {
+                form.url = text;
+                form.error = None;
+            }
+            Vec::new()
+        }
+        Msg::AddServiceSubmit => add_service_submit(model),
+        Msg::ServiceAdded(result) => service_added(model, result),
+        Msg::AskRemoveService(id) => ask_remove_service(model, id),
+        Msg::ConfirmRemoveService => {
+            if let Some(Dialog::ConfirmRemoveService { id, .. }) = model.dialog.take() {
+                return vec![Effect::RemoveService { id }];
+            }
+            Vec::new()
+        }
+        Msg::ServiceRemoved { id, name, result } => service_removed(model, id, name, result),
 
         Msg::ServiceSearch(text) => {
             model.service_search = text;
@@ -944,7 +1059,11 @@ pub fn update(model: &mut Model, msg: Msg, now: u64) -> Vec<Effect> {
                         "s"
                     }
                 ));
-                vec![Effect::LoadAccounts, Effect::LoadServer]
+                vec![
+                    Effect::LoadServices,
+                    Effect::LoadAccounts,
+                    Effect::LoadServer,
+                ]
             }
             Err(message) => {
                 model.error(format!("Reset stopped: {message}"));
@@ -1000,6 +1119,9 @@ fn close_dialog(model: &mut Model) -> Vec<Effect> {
     if matches!(model.dialog, Some(Dialog::Add(_))) {
         return cancel_sign_in(model);
     }
+    if matches!(&model.dialog, Some(Dialog::AddService(form)) if form.busy) {
+        return Vec::new(); // the answer is on its way
+    }
     model.dialog = None;
     Vec::new()
 }
@@ -1022,6 +1144,113 @@ fn tick(model: &mut Model, now: u64) -> Vec<Effect> {
 
 fn timed_out_text() -> String {
     "The sign-in took too long. Start again.".to_string()
+}
+
+fn add_service_submit(model: &mut Model) -> Vec<Effect> {
+    let Some(Dialog::AddService(form)) = &mut model.dialog else {
+        return Vec::new();
+    };
+    if form.busy {
+        return Vec::new();
+    }
+    let (name, url) = (form.name.trim().to_string(), form.url.trim().to_string());
+    if name.is_empty() {
+        form.error = Some("Give the service a name, for example Acme Tools.".to_string());
+        return Vec::new();
+    }
+    if url.is_empty() {
+        form.error = Some(
+            "Enter the service's MCP address, for example https://mcp.example.com/mcp.".to_string(),
+        );
+        return Vec::new();
+    }
+    form.busy = true;
+    form.error = None;
+    vec![Effect::AddService { name, url }]
+}
+
+fn service_added(model: &mut Model, result: Result<ServiceInfo, String>) -> Vec<Effect> {
+    match result {
+        Ok(info) => {
+            let name = info.name.clone();
+            if matches!(model.dialog, Some(Dialog::AddService(_))) {
+                model.dialog = None;
+            }
+            model.services.retain(|s| s.id != info.id);
+            model.selected_service = Some(info.id.clone());
+            model.services.push(info);
+            model.service_search.clear();
+            model.info(format!(
+                "Added {name}. Add an account to start using it; agents may call it only as read-only until you switch an account to safe writes."
+            ));
+            vec![Effect::LoadServices]
+        }
+        Err(message) => {
+            if let Some(Dialog::AddService(form)) = &mut model.dialog {
+                form.busy = false;
+                form.error = Some(message);
+            } else {
+                model.error(message);
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn ask_remove_service(model: &mut Model, id: String) -> Vec<Effect> {
+    if model.dialog.is_some() {
+        return Vec::new();
+    }
+    let Some(service) = model.service(&id).filter(|s| s.custom) else {
+        return Vec::new();
+    };
+    let name = service.name.clone();
+    let accounts = model.accounts_of(&id).count();
+    if accounts == 0 {
+        return vec![Effect::RemoveService { id }];
+    }
+    model.dialog = Some(Dialog::ConfirmRemoveService { id, name, accounts });
+    Vec::new()
+}
+
+fn service_removed(
+    model: &mut Model,
+    id: String,
+    name: String,
+    result: ServiceRemoval,
+) -> Vec<Effect> {
+    let accounts = result.removed_accounts.len();
+    model.accounts.retain(|a| {
+        !(a.service == id
+            && result
+                .removed_accounts
+                .iter()
+                .any(|l| same_label(&a.label, l)))
+    });
+    let plural = if accounts == 1 { "" } else { "s" };
+    if result.entry_removed {
+        model.services.retain(|s| s.id != id);
+        keep_selection_visible(model);
+        model.info(if accounts == 0 {
+            format!("Removed {name}.")
+        } else {
+            format!(
+                "Removed {name} and its {accounts} account{plural}. Their saved sign-ins were deleted from the system keychain."
+            )
+        });
+    } else {
+        let why = result
+            .error
+            .unwrap_or_else(|| "Something went wrong.".to_string());
+        model.error(if accounts == 0 {
+            format!("Could not remove {name}: {why} {name} is still listed, so you can try again.")
+        } else {
+            format!(
+                "Could not remove {name}: {why} {accounts} account{plural} had already been removed; {name} is still listed, so you can try again."
+            )
+        });
+    }
+    vec![Effect::LoadServices, Effect::LoadAccounts]
 }
 
 fn open_add(model: &mut Model, service_id: String, existing: Option<String>) -> Vec<Effect> {

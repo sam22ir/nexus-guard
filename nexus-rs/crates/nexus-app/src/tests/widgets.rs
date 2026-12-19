@@ -15,7 +15,7 @@ use crate::prefs::Prefs;
 use crate::server::ServerStatus;
 use crate::service::ServiceState;
 use crate::ui::style;
-use crate::ui::view::{self, ADD_LABEL_ID};
+use crate::ui::view::{self, ADD_LABEL_ID, SERVICE_NAME_ID, SERVICE_URL_ID};
 
 const NOW: u64 = 1_800_000_000;
 
@@ -26,6 +26,7 @@ fn service(id: &str, name: &str, how: SignInHow) -> ServiceInfo {
         how,
         host: Some(format!("{id}.example.com")),
         unavailable: None,
+        custom: false,
     }
 }
 
@@ -170,6 +171,92 @@ fn the_account_name_box_takes_text_and_enter_submits() {
     let mut sim = drawn(&m);
     sim.click("Continue in browser").unwrap();
     assert!(matches!(messages(sim).as_slice(), [Msg::AddSubmit]));
+}
+
+#[test]
+fn the_add_service_boxes_take_text_and_enter_submits() {
+    let mut m = model();
+    // The button is on the Services screen.
+    let mut sim = drawn(&m);
+    sim.click("Add a service").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::OpenAddService]));
+
+    update(&mut m, Msg::OpenAddService, NOW);
+    type_into(&mut m, SERVICE_NAME_ID, "Acme");
+    type_into(&mut m, SERVICE_URL_ID, "https://a.io");
+    match &m.dialog {
+        Some(Dialog::AddService(form)) => {
+            assert_eq!(form.name, "Acme");
+            assert_eq!(form.url, "https://a.io");
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut sim = drawn(&m);
+    sim.click(selector::id(SERVICE_URL_ID)).unwrap();
+    sim.tap_key(Named::Enter);
+    assert!(matches!(messages(sim).as_slice(), [Msg::AddServiceSubmit]));
+    let mut sim = drawn(&m);
+    sim.click("Add service").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::AddServiceSubmit]));
+}
+
+#[test]
+fn the_remove_service_question_names_the_service_and_its_accounts() {
+    let mut m = model();
+    m.dialog = Some(Dialog::ConfirmRemoveService {
+        id: "acme".to_string(),
+        name: "Acme".to_string(),
+        accounts: 2,
+    });
+    let mut sim = drawn(&m);
+    assert!(sim.find("Remove Acme?").is_ok());
+    sim.click("Remove service").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::ConfirmRemoveService]
+    ));
+    let mut sim = drawn(&m);
+    sim.click("Cancel").unwrap();
+    assert!(matches!(messages(sim).as_slice(), [Msg::CloseDialog]));
+}
+
+#[test]
+fn only_an_added_service_offers_remove_and_a_busy_form_cannot_be_typed_into() {
+    let mut m = model();
+    update(&mut m, Msg::SelectService("vercel".to_string()), NOW);
+    {
+        let mut sim = drawn(&m);
+        assert!(sim.find("Remove this service").is_err());
+    }
+
+    m.services.push(ServiceInfo {
+        custom: true,
+        ..service("acme", "Acme", SignInHow::Browser)
+    });
+    update(&mut m, Msg::SelectService("acme".to_string()), NOW);
+    let mut sim = drawn(&m);
+    sim.click("Remove this service").unwrap();
+    assert!(matches!(
+        messages(sim).as_slice(),
+        [Msg::AskRemoveService(id)] if id == "acme"
+    ));
+
+    update(&mut m, Msg::OpenAddService, NOW);
+    update(&mut m, Msg::ServiceNameInput("Acme".to_string()), NOW);
+    update(
+        &mut m,
+        Msg::ServiceUrlInput("https://a.io".to_string()),
+        NOW,
+    );
+    update(&mut m, Msg::AddServiceSubmit, NOW);
+    update(&mut m, Msg::ServiceNameInput("changed".to_string()), NOW);
+    match &m.dialog {
+        Some(Dialog::AddService(form)) => {
+            assert!(form.busy);
+            assert_eq!(form.name, "Acme", "no typing while it waits");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

@@ -14,8 +14,8 @@ use nexus_core::policy::{Mode, Verdict};
 
 use crate::agents::{AgentId, CURSOR_NOTE, ConnState};
 use crate::model::{
-    AddDialog, AddPhase, AuditFilter, Dialog, Flow, Model, Msg, Notice, NoticeKind, Screen,
-    ServiceAction, ServiceInfo, SignInHow, UpdateState,
+    AddDialog, AddPhase, AddServiceDialog, AuditFilter, Dialog, Flow, Model, Msg, Notice,
+    NoticeKind, Screen, ServiceAction, ServiceInfo, SignInHow, UpdateState,
 };
 use crate::prefs::ThemePref;
 use crate::server::ServerStatus;
@@ -43,6 +43,10 @@ impl std::fmt::Display for Choice {
 
 /// The id of the account-name box, so the window can focus it when the dialog opens.
 pub const ADD_LABEL_ID: &str = "add-label";
+
+/// The ids of the "Add a service" boxes, so the window can focus the first and tests can type.
+pub const SERVICE_NAME_ID: &str = "service-name";
+pub const SERVICE_URL_ID: &str = "service-url";
 
 /// The id of an account's read-only / safe-writes switch (so tests can find it).
 pub fn mode_toggle_id(service: &str, label: &str) -> String {
@@ -281,6 +285,7 @@ fn services(model: &Model) -> El<'_> {
             .padding(10)
             .style(style::input),
         scrollable(list).height(Length::Fill),
+        secondary_button("Add a service", Some(Msg::OpenAddService)),
     ]
     .spacing(12)
     .width(300)
@@ -296,7 +301,13 @@ fn services(model: &Model) -> El<'_> {
             .padding(24)
             .into(),
     };
-    row![left, detail].spacing(16).height(Length::Fill).into()
+    let both = row![left, detail].spacing(16).height(Length::Fill);
+    match &model.services_problem {
+        Some(problem) => column![text(problem).size(13).style(style::toned(Tone::Warn)), both]
+            .spacing(10)
+            .into(),
+        None => both.into(),
+    }
 }
 
 fn sign_in_sentence(how: SignInHow) -> &'static str {
@@ -344,6 +355,13 @@ fn service_detail<'a>(model: &'a Model, service: &'a ServiceInfo) -> El<'a> {
         .style(style::muted),
     ]
     .spacing(6);
+    if service.custom {
+        body = body.push(
+            text("You added this service. Nexus treats it like every other one: agents can only read through it unless you switch an account to safe writes.")
+                .size(13)
+                .style(style::muted),
+        );
+    }
     if let Some(error) = &model.accounts_error {
         body = body.push(
             text(format!("Could not read the account list: {error}"))
@@ -357,6 +375,14 @@ fn service_detail<'a>(model: &'a Model, service: &'a ServiceInfo) -> El<'a> {
         .push(accounts)
         .push(Space::new().height(4))
         .push(add);
+    if service.custom {
+        body = body.push(Space::new().height(8)).push(
+            button(text("Remove this service").size(13))
+                .padding([6, 12])
+                .on_press(Msg::AskRemoveService(service.id.clone()))
+                .style(style::danger),
+        );
+    }
     container(scrollable(body).height(Length::Fill))
         .padding(22)
         .width(Length::Fill)
@@ -1158,6 +1184,18 @@ fn dialog(model: &Model, now: u64) -> Option<(El<'_>, Option<Msg>)> {
             confirm_remove(service_name, service, label),
             Some(Msg::CloseDialog),
         )),
+        Dialog::AddService(form) => {
+            let dismiss = if form.busy {
+                None
+            } else {
+                Some(Msg::CloseDialog)
+            };
+            Some((add_service_dialog(form), dismiss))
+        }
+        Dialog::ConfirmRemoveService { name, accounts, .. } => Some((
+            confirm_remove_service(name, *accounts),
+            Some(Msg::CloseDialog),
+        )),
         Dialog::ConfirmReset => Some((confirm_reset(model), Some(Msg::CloseDialog))),
         Dialog::ConfirmReplace { agent, what, file } => {
             Some((confirm_replace(*agent, what, file), Some(Msg::CloseDialog)))
@@ -1321,6 +1359,93 @@ fn confirm_remove<'a>(service_name: &'a str, _service: &'a str, label: &'a str) 
                 button(text("Remove account").size(14))
                     .padding([8, 14])
                     .on_press(Msg::ConfirmRemove)
+                    .style(style::danger_solid),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10),
+    )
+}
+
+fn add_service_dialog(form: &AddServiceDialog) -> El<'_> {
+    let mut name = text_input("Name, for example Acme Tools", &form.name)
+        .id(SERVICE_NAME_ID)
+        .padding(10)
+        .style(style::input);
+    let mut url = text_input("https://mcp.example.com/mcp", &form.url)
+        .id(SERVICE_URL_ID)
+        .padding(10)
+        .style(style::input);
+    if !form.busy {
+        name = name
+            .on_input(Msg::ServiceNameInput)
+            .on_submit(Msg::AddServiceSubmit);
+        url = url
+            .on_input(Msg::ServiceUrlInput)
+            .on_submit(Msg::AddServiceSubmit);
+    }
+    let mut col = column![
+        text("Add a service").size(20),
+        text("Give the service a name and the web address of its MCP server. Nexus will sign in to it on its own page, the same way as the built-in services, and holds it to the same read-only rule.")
+            .size(13)
+            .style(style::muted),
+        name,
+        url,
+        text("The address must start with https:// and be on the public internet. Nexus never contacts a service you did not add, and an agent cannot add one.")
+            .size(13)
+            .style(style::muted),
+    ]
+    .spacing(10);
+    if let Some(error) = &form.error {
+        col = col.push(text(error).size(14).style(style::toned(Tone::Bad)));
+    }
+    col = col.push(
+        row![
+            Space::new().width(Length::Fill),
+            secondary_button(
+                "Cancel",
+                if form.busy {
+                    None
+                } else {
+                    Some(Msg::CloseDialog)
+                }
+            ),
+            primary_button(
+                if form.busy {
+                    "Adding…"
+                } else {
+                    "Add service"
+                },
+                if form.busy {
+                    None
+                } else {
+                    Some(Msg::AddServiceSubmit)
+                }
+            ),
+        ]
+        .spacing(8),
+    );
+    dialog_card(col)
+}
+
+fn confirm_remove_service(name: &str, accounts: usize) -> El<'_> {
+    dialog_card(
+        column![
+            text(format!("Remove {name}?")).size(20),
+            text(format!(
+                "{name} has {}. Removing the service removes each of them first: Nexus forgets the account and deletes its saved sign-in from your system keychain. Agents that name them will be told they do not exist.",
+                account_count_text(accounts).to_lowercase()
+            ))
+            .size(14),
+            text(format!("This does not sign you out on {name}'s website."))
+                .size(13)
+                .style(style::muted),
+            row![
+                Space::new().width(Length::Fill),
+                secondary_button("Cancel", Some(Msg::CloseDialog)),
+                button(text("Remove service").size(14))
+                    .padding([8, 14])
+                    .on_press(Msg::ConfirmRemoveService)
                     .style(style::danger_solid),
             ]
             .spacing(8),

@@ -18,8 +18,9 @@ use std::time::Duration;
 use nexus_auth::{AccountTarget, AuthError, CancelHandle, SignInKind, sign_in_kind};
 use nexus_core::accounts::{Account, AccountStore, StoreError};
 use nexus_core::audit::{AuditEntry, AuditLog, DEFAULT_MAX_BYTES};
-use nexus_core::catalog::{Catalog, ServiceKind};
+use nexus_core::catalog::{Catalog, ServiceKind, normalize_service};
 use nexus_core::config_dir::ConfigPaths;
+use nexus_core::custom_services::{self, CatalogSource};
 use nexus_core::policy::Mode;
 use nexus_core::secrets::SecretStore;
 
@@ -29,8 +30,8 @@ use crate::agents::{AgentEnv, AgentId, ConnState, Connection, DetectedAgent, det
 use crate::connect::{self, Action, ConnectError, EntryState, Replace, Target};
 use crate::model::{
     AUDIT_LIMIT, AgentChange, AgentFailure, AgentReport, AttemptInfo, ChangeKind, Effect,
-    FailureKind, Msg, ResetReport, ServiceAction, ServiceInfo, ServiceReport, SignInFailure,
-    SignInHow,
+    FailureKind, Msg, ResetReport, ServiceAction, ServiceInfo, ServiceRemoval, ServiceReport,
+    ServicesLoaded, SignInFailure, SignInHow,
 };
 use crate::prefs::{self, Prefs};
 use crate::server::{self, ServerStatus};
@@ -71,7 +72,17 @@ impl LinkOpener for SystemOpener {
 pub trait Backend: Send + Sync + 'static {
     fn now_secs(&self) -> u64;
     fn config_dir(&self) -> PathBuf;
-    fn services(&self) -> Vec<ServiceInfo>;
+    fn services(&self) -> Vec<ServiceInfo> {
+        self.load_services().services
+    }
+    /// The services as they are now (the file of added services is read again), and why
+    /// the user's own were left out, if they were.
+    fn load_services(&self) -> ServicesLoaded;
+    /// Add a service by name and address. Returns it as the list shows it.
+    fn add_service(&self, name: &str, url: &str) -> Result<ServiceInfo, String>;
+    /// Remove an added service: its accounts first (each with its keychain entry), then
+    /// the service itself.
+    fn remove_service(&self, id: &str) -> ServiceRemoval;
     fn load_prefs(&self) -> Prefs;
     fn save_prefs(&self, prefs: &Prefs) -> Result<(), String>;
     fn load_accounts(&self) -> Result<Vec<Account>, String>;
@@ -123,6 +134,35 @@ pub async fn run_effect(backend: Arc<dyn Backend>, effect: Effect) -> Option<Msg
                 .await
                 .unwrap_or_else(|| Err(BROKEN.to_string()));
             Some(Msg::AccountsLoaded(result))
+        }
+        Effect::LoadServices => {
+            let loaded = blocking(&backend, |b| b.load_services()).await;
+            loaded.map(Msg::ServicesLoaded)
+        }
+        Effect::AddService { name, url } => {
+            let result = blocking(&backend, move |b| b.add_service(&name, &url))
+                .await
+                .unwrap_or_else(|| Err(BROKEN.to_string()));
+            Some(Msg::ServiceAdded(result))
+        }
+        Effect::RemoveService { id } => {
+            let name = backend
+                .services()
+                .into_iter()
+                .find(|s| s.id == id)
+                .map_or_else(|| id.clone(), |s| s.name);
+            let (i, n) = (id.clone(), name.clone());
+            let result = blocking(&backend, move |b| b.remove_service(&i))
+                .await
+                .unwrap_or_else(|| ServiceRemoval {
+                    error: Some(BROKEN.to_string()),
+                    ..ServiceRemoval::default()
+                });
+            Some(Msg::ServiceRemoved {
+                id,
+                name: n,
+                result,
+            })
         }
         Effect::LoadAudit => {
             let entries = blocking(&backend, |b| b.read_audit()).await;
@@ -274,7 +314,8 @@ pub struct Parts {
 
 pub struct RealBackend {
     paths: ConfigPaths,
-    catalog: Catalog,
+    /// Built-in services plus `added-services.json`, read again on every use.
+    catalog: CatalogSource,
     secrets: Arc<dyn SecretStore>,
     signin: Arc<dyn SignInDriver>,
     opener: Arc<dyn LinkOpener>,
@@ -291,8 +332,8 @@ pub struct RealBackend {
 impl RealBackend {
     pub fn new(parts: Parts) -> RealBackend {
         RealBackend {
+            catalog: CatalogSource::with_custom(parts.paths.clone()),
             paths: parts.paths,
-            catalog: Catalog::builtin(),
             secrets: parts.secrets,
             signin: parts.signin,
             opener: parts.opener,
@@ -431,8 +472,10 @@ impl Backend for RealBackend {
         self.paths.dir()
     }
 
-    fn services(&self) -> Vec<ServiceInfo> {
-        self.catalog
+    fn load_services(&self) -> ServicesLoaded {
+        let (catalog, problem) = self.catalog.reload();
+        let built_in = Catalog::builtin();
+        let services = catalog
             .services()
             .map(|service| {
                 let how = match sign_in_kind(service) {
@@ -457,9 +500,71 @@ impl Backend for RealBackend {
                     how,
                     host: service.upstream_url().and_then(host_of),
                     unavailable,
+                    custom: built_in.get(&service.id).is_none(),
                 }
             })
-            .collect()
+            .collect();
+        ServicesLoaded {
+            services,
+            problem: problem.map(|e| e.to_string()),
+        }
+    }
+
+    fn add_service(&self, name: &str, url: &str) -> Result<ServiceInfo, String> {
+        let added = custom_services::add(&self.paths, name, url).map_err(|e| e.to_string())?;
+        self.load_services()
+            .services
+            .into_iter()
+            .find(|s| s.id == added.id)
+            .ok_or_else(|| "The service was saved but could not be read back.".to_string())
+    }
+
+    fn remove_service(&self, id: &str) -> ServiceRemoval {
+        let mut removal = ServiceRemoval::default();
+        let id = normalize_service(id);
+        // Only a service the user added can be removed.
+        match custom_services::load(&self.paths) {
+            Ok(list) if list.iter().any(|s| s.id == id) => {}
+            Ok(_) => {
+                removal.error = Some("That service is not one you added.".to_string());
+                return removal;
+            }
+            Err(e) => {
+                removal.error = Some(e.to_string());
+                return removal;
+            }
+        }
+        // Accounts first: a keychain that refuses stops here, with the service still listed.
+        let mut store = match self.store() {
+            Ok(store) => store,
+            Err(e) => {
+                removal.error = Some(e);
+                return removal;
+            }
+        };
+        let labels: Vec<String> = store
+            .accounts()
+            .iter()
+            .filter(|a| a.service == id)
+            .map(|a| a.label.clone())
+            .collect();
+        for label in labels {
+            match store.remove(&*self.secrets, &id, &label) {
+                Ok(_) => removal.removed_accounts.push(label),
+                Err(e) => {
+                    removal.error = Some(format!(
+                        "Could not remove the account {label}: {}",
+                        store_text(e)
+                    ));
+                    return removal;
+                }
+            }
+        }
+        match custom_services::remove(&self.paths, &id) {
+            Ok(_) => removal.entry_removed = true,
+            Err(e) => removal.error = Some(e.to_string()),
+        }
+        removal
     }
 
     fn load_prefs(&self) -> Prefs {
@@ -679,7 +784,8 @@ impl Backend for RealBackend {
         existing: bool,
     ) -> Fut<Result<AttemptInfo, String>> {
         Box::pin(async move {
-            let Some(found) = self.catalog.get(&service).cloned() else {
+            let catalog = self.catalog.current();
+            let Some(found) = catalog.get(&service).cloned() else {
                 return Err("Nexus does not know that service.".to_string());
             };
             // Find a taken or invalid name before sending the user to a browser.
@@ -695,7 +801,7 @@ impl Backend for RealBackend {
                 }
             } else {
                 store
-                    .check_new(&self.catalog, &found.id, &label)
+                    .check_new(&catalog, &found.id, &label)
                     .map_err(store_text)?;
             }
             let attempt = self.signin.begin(found).await.map_err(|e| e.to_string())?;
@@ -738,7 +844,7 @@ impl Backend for RealBackend {
                 } else {
                     AccountTarget::New { label: &label }
                 };
-                completed.save(&mut store, &this.catalog, &*this.secrets, target)
+                completed.save(&mut store, &this.catalog.current(), &*this.secrets, target)
             })
             .await;
             match saved {

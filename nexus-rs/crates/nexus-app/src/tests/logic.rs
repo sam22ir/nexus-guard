@@ -21,6 +21,7 @@ fn services() -> Vec<ServiceInfo> {
         how,
         host: Some(format!("{id}.example.com")),
         unavailable: unavailable.map(str::to_string),
+        custom: false,
     };
     vec![
         mk("supabase", "Supabase", SignInHow::Browser, None),
@@ -842,7 +843,10 @@ fn refresh_reloads_what_the_screen_shows() {
     step(&mut m, Msg::Navigate(Screen::Activity));
     assert_eq!(step(&mut m, Msg::Refresh), vec![Effect::LoadAudit]);
     step(&mut m, Msg::Navigate(Screen::Services));
-    assert_eq!(step(&mut m, Msg::Refresh), vec![Effect::LoadAccounts]);
+    assert_eq!(
+        step(&mut m, Msg::Refresh),
+        vec![Effect::LoadServices, Effect::LoadAccounts]
+    );
     assert_eq!(
         step(&mut m, Msg::Navigate(Screen::Agents)),
         vec![
@@ -935,7 +939,14 @@ fn reset_asks_first_then_clears_everything_on_screen() {
             accounts_removed: 1,
         })),
     );
-    assert_eq!(effects, vec![Effect::LoadAccounts, Effect::LoadServer]);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::LoadServices,
+            Effect::LoadAccounts,
+            Effect::LoadServer
+        ]
+    );
     assert!(m.accounts.is_empty());
     assert!(m.audit.is_empty());
     assert_eq!(m.prefs, Prefs::default());

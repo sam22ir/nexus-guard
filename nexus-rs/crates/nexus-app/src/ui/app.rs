@@ -80,6 +80,9 @@ impl App {
         if !was_open && matches!(&self.model.dialog, Some(Dialog::Add(add)) if !add.existing) {
             tasks.push(operation::focus(view::ADD_LABEL_ID));
         }
+        if !was_open && matches!(&self.model.dialog, Some(Dialog::AddService(_))) {
+            tasks.push(operation::focus(view::SERVICE_NAME_ID));
+        }
         Task::batch(tasks)
     }
 
