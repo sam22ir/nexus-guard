@@ -312,7 +312,7 @@ Branch `rust-oss-m6`, one commit per step. Nothing here touched a real home fold
 - **`SECURITY.md`, `CONTRIBUTING.md`.** `SECURITY.md` gives the threat model and the accepted risks, and asks for reports through GitHub private vulnerability reporting (no email address is invented). `CONTRIBUTING.md` has the build, test and style rules, including that tests never touch the machine and never hold a real secret.
 - **Scrub.** The owner's first name in the demo data and tests became "Alex" (seven places); the four Activity screenshots that showed it were regenerated with the demo tour. Real project names in the old docs became Project A to D and a country name became "the owner's country".
 - **Audit closure (`docs/audit-closure.md`).** One line per High and Medium finding of the earlier audit (3 High, 38 Medium, 45 Low, 5 unconfirmed): fixed where, accepted why, or open for the user. Two fixes came out of it: `read_scopes` in `nexus-auth/src/discovery.rs` now refuses any scope whose words include a write word (a longer list: update, create, edit, send, post, push, delete, admin, owner and others), with tests for `issues:read_update` and similar; and the website worker answers a duplicate waitlist email the same way as a new one, so the form cannot be used to find out who signed up (not built or deployed).
-- **Clean-checkout test.** A fresh clone of the branch, on Linux, with only what `README.md` says: `cargo build --release -p nexus-app` (about 9 minutes), `cargo test --workspace` (every test binary passed), `nexus serve` against a temporary config folder (a 401 without the token, a private token file), `packaging/build-bundle.sh` from that release binary and `packaging/smoke-test.sh` on the unpacked bundle (passed), and the `--demo` panel from the README (opens and stays up). The real config folder was not created or changed.
+- **Clean-checkout test.** A fresh clone of the branch, on Linux, with only what `README.md` says: `cargo build --release -p nexus-app` (about 9 minutes), `cargo test --workspace` (every test binary passed), `nexus serve` against a temporary config folder (a 401 without the token, a private token file), `packaging/build-bundle.sh` from that release binary and `packaging/smoke-test.sh` on the unpacked bundle (passed), and the `--demo` panel from the README (the program was still running after 8 seconds and had written its demo data to the temporary folder; nobody looked at the window). The real config folder was not created or changed.
 
 ### Decisions
 
@@ -341,7 +341,7 @@ Branch `rust-oss-m6`, one commit per step. Nothing here touched a real home fold
 
 - The new `ci.yml` has not run on GitHub: a push of a feature branch does not trigger it, so the first run is the pull request. The SHAs were resolved with `gh api`, not by running the workflow on three systems.
 - GitHub has not validated `dependabot.yml` (the website entry's path, `/nexus guard website`, has a space in it).
-- The README steps were exercised on Linux only.
+- The README steps were exercised on Linux only. The clean checkout used the local crate registry and the shared build folder, so it shows that the tracked files are complete, not that a fresh machine can download and build every dependency.
 - Only 4 of the 30 pictures in `docs/ui-screenshots` were regenerated; the other 26 were looked at and left.
 - The website worker change is not built, tested or deployed.
 - `cargo audit` was not run and the website's npm advisories are open (`docs/audit-closure.md`, F87).
