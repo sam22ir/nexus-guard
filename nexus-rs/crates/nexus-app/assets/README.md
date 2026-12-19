@@ -1,0 +1,11 @@
+# Window icon
+
+`window-icon-64.rgba` is the control panel's window icon: 64 by 64 pixels, raw RGBA
+(4 bytes a pixel, 16 384 bytes in all, no header). It is `packaging/icons/128x128.png`
+scaled down, kept as raw pixels so the program needs no image decoder for it.
+
+To make it again after changing the artwork:
+
+```sh
+python3 -c "from PIL import Image; open('crates/nexus-app/assets/window-icon-64.rgba','wb').write(Image.open('packaging/icons/128x128.png').convert('RGBA').resize((64,64), Image.LANCZOS).tobytes())"
+```

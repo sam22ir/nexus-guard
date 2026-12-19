@@ -43,12 +43,32 @@ case "$os" in
     mkdir -p "$dir"
     install -m 0755 "$bin" "$dir/nexus"
     install -m 0644 "$here/linux/nexus-guard.desktop" "$dir/nexus-guard.desktop"
+    # The launcher looks the icon up by name ("Icon=nexus-guard") in the icon theme, so the
+    # pictures go in a ready-made hicolor tree to copy into ~/.local/share/icons.
+    for size in 32 128 512; do
+      case "$size" in
+        32) src="$here/icons/32x32.png" ;;
+        128) src="$here/icons/128x128.png" ;;
+        512) src="$here/icons/icon.png" ;;
+      esac
+      mkdir -p "$dir/icons/hicolor/${size}x${size}/apps"
+      install -m 0644 "$src" "$dir/icons/hicolor/${size}x${size}/apps/nexus-guard.png"
+    done
     cat > "$dir/README.txt" <<TXT
 Nexus Guard $version (unsigned local build)
 
 Run ./nexus to open the control panel. Keep this folder where it is: the login
 service that keeps your agents connected points at this copy of "nexus". If you move
 it, open Settings > Login service and choose "Use this copy".
+
+To show the icon in your launcher, copy the launcher entry and the pictures:
+
+  mkdir -p ~/.local/share/applications ~/.local/share/icons
+  cp nexus-guard.desktop ~/.local/share/applications/
+  cp -r icons/hicolor ~/.local/share/icons/
+
+(The entry starts "nexus" from your PATH; edit its Exec= line to the full path of this
+copy if it is not on it.)
 TXT
     tar -C "$out" -czf "$out/$name.tar.gz" "$name"
     echo "$out/$name.tar.gz"
@@ -58,8 +78,9 @@ TXT
     dir="${out:?}/${name:?}"
     app="$dir/Nexus Guard.app"
     rm -rf "$dir"
-    mkdir -p "$app/Contents/MacOS"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     install -m 0755 "$bin" "$app/Contents/MacOS/nexus"
+    install -m 0644 "$here/icons/icon.icns" "$app/Contents/Resources/icon.icns"
     sed "s/@VERSION@/$version/g" "$here/macos/Info.plist.in" > "$app/Contents/Info.plist"
     tar -C "$out" -czf "$out/$name.tar.gz" "$name"
     echo "$out/$name.tar.gz"

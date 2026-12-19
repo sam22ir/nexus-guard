@@ -154,17 +154,79 @@ fn on_event(event: event::Event, _status: event::Status, _window: window::Id) ->
     }
 }
 
+/// The name the window gives the desktop: the basename of `packaging/linux/nexus-guard.desktop`.
+/// On Wayland the launcher's icon is found by matching it, so the two must stay the same.
+pub const APPLICATION_ID: &str = "nexus-guard";
+
+/// The window icon: 64 by 64 raw RGBA, so no image decoder goes into the program. See
+/// `assets/README.md` for how it is made.
+const WINDOW_ICON: &[u8] = include_bytes!("../../assets/window-icon-64.rgba");
+const WINDOW_ICON_SIDE: u32 = 64;
+
+fn window_icon() -> Option<window::Icon> {
+    window::icon::from_rgba(WINDOW_ICON.to_vec(), WINDOW_ICON_SIDE, WINDOW_ICON_SIDE).ok()
+}
+
+/// How the panel's window opens.
+pub(crate) fn window_settings() -> window::Settings {
+    window::Settings {
+        size: Size::new(1100.0, 720.0),
+        min_size: Some(Size::new(860.0, 560.0)),
+        icon: window_icon(),
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: APPLICATION_ID.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 pub fn run(backend: Arc<dyn Backend>, options: PanelOptions) -> iced::Result {
     iced::application(move || App::new(backend.clone(), &options), update, view)
         .title("Nexus")
         .theme(theme)
         .scale_factor(|app: &App| app.scale)
         .subscription(subscription)
-        .window(window::Settings {
-            size: Size::new(1100.0, 720.0),
-            min_size: Some(Size::new(860.0, 560.0)),
-            ..Default::default()
-        })
+        .window(window_settings())
         .centered()
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_has_an_icon_of_the_size_it_says() {
+        assert_eq!(
+            WINDOW_ICON.len(),
+            (WINDOW_ICON_SIDE * WINDOW_ICON_SIDE * 4) as usize
+        );
+        assert!(window_settings().icon.is_some());
+        // Not blank: some pixel is visible.
+        assert!(WINDOW_ICON.chunks(4).any(|px| px[3] > 0));
+    }
+
+    /// The launcher entry and the window name each other: a Wayland desktop finds the icon
+    /// only if the application id is the entry's file name, and an X11 one by its class.
+    #[test]
+    fn the_launcher_entry_matches_the_application_id() {
+        let entry = include_str!("../../../../packaging/linux/nexus-guard.desktop");
+        let line = |key: &str| {
+            entry
+                .lines()
+                .find_map(|l| l.strip_prefix(key))
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert_eq!(line("StartupWMClass="), APPLICATION_ID);
+        assert_eq!(line("Icon="), APPLICATION_ID);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            window_settings().platform_specific.application_id,
+            APPLICATION_ID
+        );
+    }
 }
