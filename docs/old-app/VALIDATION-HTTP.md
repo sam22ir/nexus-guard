@@ -96,5 +96,5 @@ curl -s -X DELETE 127.0.0.1:3939/session \
 
 ## Pass / fail (§5)
 
-- **Success:** Nexus stays on after novelty + catches ≥1 real mistake across Koupa/Marché/Nabdh/Green Algeria over 2–3 weeks.
+- **Success:** Nexus stays on after novelty + catches ≥1 real mistake across Project A/Project C/Project B/Project D over 2–3 weeks.
 - **Failure:** disabled as more friction than protection. Interviews/pricing only after this.

@@ -9,7 +9,7 @@
 
 ## What happened
 
-The test created two temporary folders on this computer, made each one a Git project, and placed a small `.nexus/project.json` file in each folder. The folders were called **Koupa** and **Nabdh**. Their Supabase, Convex, Clerk, and Sentry names were all fake; no real account or network service was used.
+The test created two temporary folders on this computer, made each one a Git project, and placed a small `.nexus/project.json` file in each folder. The folders were called **Project A** and **Project B**. Their Supabase, Convex, Clerk, and Sentry names were all fake; no real account or network service was used.
 
 Nexus read the folder, checked its saved project choice against its Git address and project file, and returned only the services approved for that folder.
 
@@ -36,10 +36,10 @@ From the repository root:
 cargo test --manifest-path prototype/nexus-check/Cargo.toml
 ```
 
-The program can also read two Git folders with the fake addresses `https://example.test/koupa.git` and `https://example.test/nabdh.git`:
+The program can also read two Git folders with the fake addresses `https://example.test/project-a.git` and `https://example.test/project-b.git`:
 
 ```sh
-cargo run --manifest-path prototype/nexus-check/Cargo.toml -- /path/to/koupa /path/to/nabdh
+cargo run --manifest-path prototype/nexus-check/Cargo.toml -- /path/to/project-a /path/to/project-b
 ```
 
 See [`prototype/nexus-check/src/main.rs`](../prototype/nexus-check/src/main.rs).

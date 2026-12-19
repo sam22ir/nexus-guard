@@ -51,7 +51,7 @@ Ship the server as a standalone executable using Node's Single Executable Applic
 
 | | What | Cost | Notes |
 | --- | --- | --- | --- |
-| macOS | Apple Developer Program, Developer ID Application certificate, notarization | USD 99/year | Enrolment from Algeria is not confirmed; try it. CI secrets: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. Sidecars must be signed too; verify on the first signed build. |
+| macOS | Apple Developer Program, Developer ID Application certificate, notarization | USD 99/year | Enrolment from the owner's country is not confirmed; try it. CI secrets: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. Sidecars must be signed too; verify on the first signed build. |
 | Windows | SignPath Foundation (free for open source) | 0 | Needs an OSI license in the repo (there is none yet) and a fully automated build. |
 | Windows | Azure Trusted Signing | USD 120/year | Individuals only in the USA and Canada, so not an option. |
 | Windows | OV certificate | ~USD 220+/year plus token | Hard for individuals without a company. |

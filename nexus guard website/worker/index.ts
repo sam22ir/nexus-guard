@@ -55,13 +55,14 @@ export default {
           .run();
         return json({ ok: true });
       } catch (error) {
-        // UNIQUE constraint on email → already signed up. Still a success
-        // from the visitor's perspective so addresses can't be enumerated.
+        // UNIQUE constraint on email → already signed up. The answer is exactly
+        // the same as for a new address, so the form cannot be used to find out
+        // which addresses are on the list (no `duplicate` flag).
         if (
           error instanceof Error &&
           error.message.includes("UNIQUE constraint failed")
         ) {
-          return json({ ok: true, duplicate: true });
+          return json({ ok: true });
         }
         return json({ ok: false, error: "Could not save. Try again later." }, 500);
       }

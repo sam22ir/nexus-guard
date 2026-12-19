@@ -11,15 +11,15 @@
 
 We made a small local test with two fake projects:
 
-- **Koupa** → fake Supabase target `supabase-koupa-dev`
-- **Nabdh** → fake Supabase target `supabase-nabdh-dev`
+- **Project A** → fake Supabase target `supabase-project-a-dev`
+- **Project B** → fake Supabase target `supabase-project-b-dev`
 
 Each fake project also has fake Convex, Clerk, and Sentry targets. No real account, password, or secret is used.
 
 ## What the test checks
 
-1. Koupa receives only Koupa's targets.
-2. Nabdh receives only Nabdh's targets.
+1. Project A receives only Project A's targets.
+2. Project B receives only Project B's targets.
 3. A request for the other project's Supabase target is blocked.
 4. If the project name and Git address disagree, Nexus does not guess; it blocks the request.
 
@@ -27,8 +27,8 @@ Each fake project also has fake Convex, Clerk, and Sentry targets. No real accou
 
 **Passed.** Five small tests passed:
 
-- Koupa stays separate from Nabdh.
-- Nabdh stays separate from Koupa.
+- Project A stays separate from Project B.
+- Project B stays separate from Project A.
 - A matching target is allowed.
 - A wrong target is blocked.
 - A conflicting project identity is blocked.

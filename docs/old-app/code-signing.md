@@ -11,7 +11,7 @@ secret is required for a build to succeed.
 ### macOS
 
 1. **Enroll in the Apple Developer Program** (USD 99 per year). Enrollment
-   from Algeria is not confirmed; try it on the Apple developer site. Nothing
+   from the owner's country is not confirmed; try it on the Apple developer site. Nothing
    in this repo can do this for you.
 2. **Create a "Developer ID Application" certificate.** In Xcode
    (Settings, Accounts, Manage Certificates) or on developer.apple.com.

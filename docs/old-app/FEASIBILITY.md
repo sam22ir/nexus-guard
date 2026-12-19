@@ -77,11 +77,11 @@ Official Codex documentation describes STDIO and Streamable HTTP MCP servers, pr
 
 | Experiment | OS / version | Setup and observed result | Verdict | HTTP re-run |
 | --- | --- | --- | --- | --- |
-| Project identity | Linux · Rust 1.96.0 + Node 22 · 2026-09-26 | Prototype 15/15; MCP 14/14 incl. branch-switch block, repo-mismatch block, mid-session change re-verification. Live: `~/Projects/Koupa` (git main = manifest main → ready) and `~/Projects/Nabdh` (branch switched to feature → `nexus.execute` blocked “confirmation required”, restored to develop). | Pass; moved-folder/symlink/worktree edge cases pending | pending |
+| Project identity | Linux · Rust 1.96.0 + Node 22 · 2026-09-26 | Prototype 15/15; MCP 14/14 incl. branch-switch block, repo-mismatch block, mid-session change re-verification. Live: `~/Projects/Project A` (git main = manifest main → ready) and `~/Projects/Project B` (branch switched to feature → `nexus.execute` blocked “confirmation required”, restored to develop). | Pass; moved-folder/symlink/worktree edge cases pending | pending |
 | Notion-aligned MCP bridge | Linux · Node 22 · 2026-09-26 | `npm run test:mcp`: 11 passed — discovery, isolation, write-block, no-manifest, file-change block, canonical `nexus.context/request_access/execute`, secret-free audit, refresh hook. Fake provider only. | Pass (fake); real Supabase end-to-end pending | pending |
 | Prototype broker | Linux · Rust 1.96.0 · 2026-09-26 | `cargo test --manifest-path prototype/nexus-check/Cargo.toml`: 15 passed, fake services | Pass (fake) | pending |
 | Frontend + Rust check | Linux · 2026-09-26 | `npm run build` passed; `cargo check --manifest-path src-tauri/Cargo.toml` passed | Pass | pending |
-| Codex MCP context (real) | Linux · live stdio MCP · 2026-09-26 | Two agents over live `StdioClientTransport`, cwd-pinned to `~/Projects/Koupa` (production) and `~/Projects/Nabdh` (development): Koupa → `public.waitlist`, Nabdh → 7 tables, workspaces confirmed in `nexus.context`, no cross-contamination. Per-folder `.mcp.json` + `opencode.json` installed. | Pass | pending |
+| Codex MCP context (real) | Linux · live stdio MCP · 2026-09-26 | Two agents over live `StdioClientTransport`, cwd-pinned to `~/Projects/Project A` (production) and `~/Projects/Project B` (development): Project A → `public.waitlist`, Project B → 7 tables, workspaces confirmed in `nexus.context`, no cross-contamination. Per-folder `.mcp.json` + `opencode.json` installed. | Pass | pending |
 | Supabase read-only target (real) | Linux · Supabase MCP + Nexus OAuth · 2026-09-26 | Real Nexus end-to-end PASS: `nexus.execute list_tables` via saved approvals returned `mobileforge-web` → `public.waitlist`, `Lamsa` → 7 tables; cross-target block, write block, secret-free context. Workspaces `/tmp/nexus-e2e/*`, keychain IDs `mobileforge/mfw-conn`, `lamsa/lamsa-conn`. | Pass | pending |
 | Token lifecycle | Linux · live keychain · 2026-09-26 | Both approvals hold access+refresh tokens. Live probes: unknown (revoked) IDs → `approval_required`; broken helper (offline keychain) → `block` unavailable; no fallback to another account, no secret leak in either. Natural expiry not yet observed; live refresh against Supabase not attempted. | Partial pass | pending |
 | Guard mismatch and bypass (real refs) | Linux · Node 22 · 2026-09-26 | Temp MobileForge/Lamsa manifests with real `project_ref`s: correct-target allow, cross-target block before provider, write block in production. `npm run test:mcp` 11/11 still pass. | Pass | pending |
@@ -100,9 +100,9 @@ These links are starting points; current versions and exact security properties 
 
 The new goal is not only to identify a folder. Nexus must give the right service connection to the right agent session.
 
-- [x] Create two fake Agent Sessions: one for Koupa and one for Nabdh. See [Experiment 003](EXPERIMENT-003.md).
+- [x] Create two fake Agent Sessions: one for Project A and one for Project B. See [Experiment 003](EXPERIMENT-003.md).
 - [x] Ask both sessions for Supabase at the same time. Confirm each gets only its own fake connection. See [Experiment 003](EXPERIMENT-003.md).
-- [x] Ask a Koupa session for Nabdh's target. Confirm Nexus blocks it before the fake service step. See [Experiment 003](EXPERIMENT-003.md).
+- [x] Ask a Project A session for Project B's target. Confirm Nexus blocks it before the fake service step. See [Experiment 003](EXPERIMENT-003.md).
 - [x] Close one session and confirm it cannot keep asking for services. See [Experiment 003](EXPERIMENT-003.md).
 - [x] Confirm the service names and targets are visible, but no fake or real secret is returned to the agent. See [Experiment 003](EXPERIMENT-003.md).
 - [ ] Test two sessions for the same project and decide whether they may share a connection or need separate permission.

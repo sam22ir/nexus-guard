@@ -22,7 +22,7 @@ Supabase + Production ≠ Supabase + Development
 Project links to account+resource per service, never bare provider.
 ```
 
-`.nexus/project.json` example: `{"project":"koupa","connections":{"supabase":{"account":"personal","resource":"koupa-production"}}}`
+`.nexus/project.json` example: `{"project":"project-a","connections":{"supabase":{"account":"personal","resource":"project-a-production"}}}`
 
 Nexus sits as `Agent → Nexus → Provider → Nexus → Agent`. The agent asks for a
 capability, never chooses project/credentials itself. Nexus resolves
@@ -64,7 +64,7 @@ Brain AI layer, pricing/packaging.
 ## Validation plan (from Notion §5)
 
 - Smallest loop: two agents, two projects, one provider, no cross-contamination.
-- Run against real projects (Koupa, Marché, Nabdh, Green Algeria) for 2–3 weeks.
+- Run against real projects (Project A, Project C, Project B, Project D) for 2–3 weeks.
 - Success: Nexus stays on after novelty, catches ≥1 real mistake.
 - Failure: disabled as more friction than protection.
 
@@ -77,7 +77,7 @@ Brain AI layer, pricing/packaging.
 Every method ends as provider→account→resource linked to one Nexus
 Project + Environment: the provider (Supabase), the account holding the
 target (org/personal), and the concrete resource (e.g.
-`koupa-production`). Account scoping bounds the blast radius — a wrong
+`project-a-production`). Account scoping bounds the blast radius — a wrong
 or compromised credential can only reach that account's resources, never
 a sibling project's.
 

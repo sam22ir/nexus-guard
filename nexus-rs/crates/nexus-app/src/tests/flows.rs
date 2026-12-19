@@ -67,7 +67,7 @@ async fn adding_an_account_saves_it_and_its_token() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn github_shows_a_code_and_opens_the_verification_page() {
     let mut h = Harness::new();
-    h.start_add("github", "Samir");
+    h.start_add("github", "Alex");
     h.until("the code", |m| m.is_waiting()).await;
     assert!(matches!(
         phase(&h),
@@ -77,7 +77,7 @@ async fn github_shows_a_code_and_opens_the_verification_page() {
     assert_eq!(h.opened(1).await, ["https://github.com/login/device"]);
     h.until("done", |m| m.dialog.is_none()).await;
     h.settle().await;
-    assert!(flush(&h, "github", "Samir").is_some());
+    assert!(flush(&h, "github", "Alex").is_some());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

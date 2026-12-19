@@ -226,7 +226,7 @@ fn the_device_code_is_drawn_and_copyable() {
         },
         NOW,
     );
-    update(&mut m, Msg::AddLabel("Samir".to_string()), NOW);
+    update(&mut m, Msg::AddLabel("Alex".to_string()), NOW);
     let effects = update(&mut m, Msg::AddSubmit, NOW);
     let Effect::BeginSignIn { req, .. } = effects[0] else {
         panic!()

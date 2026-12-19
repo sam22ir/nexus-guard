@@ -14,14 +14,14 @@ Prove that Nexus can sit between two agents working on two projects at the same 
 ## What we tested
 
 ```text
-Agent 1 → Koupa → Nexus → Koupa Supabase
-Agent 2 → Nabdh → Nexus → Nabdh Supabase
+Agent 1 → Project A → Nexus → Project A Supabase
+Agent 2 → Project B → Nexus → Project B Supabase
 ```
 
 The test made two temporary Git folders and two agent sessions:
 
-- `agent-1` worked on Koupa.
-- `agent-2` worked on Nabdh.
+- `agent-1` worked on Project A.
+- `agent-2` worked on Project B.
 
 Each agent asked Nexus for Supabase. Nexus returned the correct fake connection for that agent's project. Both agents also asked at the same time.
 
@@ -29,19 +29,19 @@ Each agent asked Nexus for Supabase. Nexus returned the correct fake connection 
 
 **Passed. Fifteen automated checks passed.**
 
-- Agent 1 received `supabase-koupa-dev`.
-- Agent 2 received `supabase-nabdh-dev`.
+- Agent 1 received `supabase-project-a-dev`.
+- Agent 2 received `supabase-project-b-dev`.
 - The two agents did not mix projects during simultaneous requests.
-- Agent 1 could not ask for Nabdh's connection.
+- Agent 1 could not ask for Project B's connection.
 - A closed agent could not ask for a service again.
 - No secret value was returned to either agent.
 
 A separate run with two temporary folders printed:
 
 ```text
-agent-1 → Koupa → supabase-koupa-dev (secret shown: false)
-agent-2 → Nabdh → supabase-nabdh-dev (secret shown: false)
-agent-1 asking for Nabdh's connection: blocked
+agent-1 → Project A → supabase-project-a-dev (secret shown: false)
+agent-2 → Project B → supabase-project-b-dev (secret shown: false)
+agent-1 asking for Project B's connection: blocked
 closed agent-1 asking again: blocked
 ```
 

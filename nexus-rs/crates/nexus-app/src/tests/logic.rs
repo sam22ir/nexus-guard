@@ -167,7 +167,7 @@ fn adding_an_account_through_the_browser_succeeds() {
 #[test]
 fn adding_a_github_account_shows_the_code_and_opens_the_page() {
     let mut m = model();
-    let req = start_add(&mut m, "github", "Samir");
+    let req = start_add(&mut m, "github", "Alex");
     let effects = update(
         &mut m,
         Msg::SignInBegun {

@@ -278,7 +278,7 @@ pub fn seed_demo_data(
     for (service, label) in [
         ("supabase", "Work"),
         ("supabase", "Personal"),
-        ("github", "Samir"),
+        ("github", "Alex"),
         ("vercel", "Client A"),
         ("vercel", "Side project"),
     ] {
@@ -326,7 +326,7 @@ pub fn seed_demo_data(
             2400,
             "codex-mcp-client",
             "github",
-            Some("Samir"),
+            Some("Alex"),
             "list_pull_requests",
             Verdict::Allow,
             "list_pull_requests is a read operation",
@@ -335,7 +335,7 @@ pub fn seed_demo_data(
             2100,
             "codex-mcp-client",
             "github",
-            Some("Samir"),
+            Some("Alex"),
             "create_issue",
             Verdict::Block,
             "create_issue is not on Nexus's read list for GitHub, so it is blocked in every mode",
