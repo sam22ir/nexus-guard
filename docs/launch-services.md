@@ -10,16 +10,18 @@ Two caveats that metadata cannot show:
 - **DCR is not the same as "will accept Nexus".** Vercel says its MCP server only
   supports clients it has reviewed. Figma says only clients in its MCP catalog
   can connect. Test one real sign-in per service before launch.
-- **Isolation.** Native services (Supabase, GitHub) are limited to one resource.
-  Everything else ships with account-level isolation until a per-resource rule
-  is added as data. Writes need approval.
+- **Isolation.** In v1 every service is isolated at the account: the agent names
+  an account on each call and uses what that account can reach. Limiting an
+  account to one project or site (the old "binding scope") is not in v1. Writes
+  are blocked unless the account's mode is `safe-writes`, and destructive or
+  unlabelled tools never run.
 
 ## Native (done)
 
 | Service | Notes |
 | --- | --- |
-| Supabase | MCP OAuth with DCR. Limited to one project. |
-| GitHub | Own GitHub App with device flow ([setup](github-app-setup.md)). Limited to one repo. |
+| Supabase | MCP OAuth with DCR. Fixed read allowlist (14 tools). |
+| GitHub | Own GitHub App with device flow ([setup](github-app-setup.md)). Fixed read allowlist (19 tools). |
 
 ## Generic flow (OAuth + DCR + PKCE found in metadata)
 
@@ -68,36 +70,21 @@ answered at the addresses tried. Check each vendor's docs before ruling out.
 
 The generic engine needs no per-service code.
 
-1. Add a row to [`mcp/services.json`](../mcp/services.json): `"name": { "name": "Name", "mcpUrl": "https://…" }`.
-2. Add the service to `PROVIDER_CATALOG` in `src/store.ts` if it is not there yet.
-3. Do one real sign-in with it and read its tool list.
+1. Add an entry to [`nexus-rs/crates/nexus-core/data/services.json`](../nexus-rs/crates/nexus-core/data/services.json): `"name": { "name": "Name", "mcpUrl": "https://…" }`. The catalog tests (`nexus-core/tests/catalog.rs`) require a safe https address for every entry and expect exactly 24 remote entries today, so change the count in that test when you add one.
+2. Do one real sign-in with it and read its tool list (`m3-manual-test.md`).
 
 What the engine does for you:
 
-- **Sign-in:** finds the service's OAuth addresses from its MCP URL, registers Nexus as a client on the spot (no app to register), and signs in with PKCE. Tokens go straight to the OS keychain from the desktop app; the page never sees them.
-- **Least access:** asks only for scopes that read (`read`, `*:read`, `viewer`), plus `offline_access` so the sign-in can renew. A service that advertises no read scope gets none requested, and Nexus's own rule below is the only limit.
-- **Read-only rule:** only a tool that declares `readOnlyHint: true` (and not `destructiveHint`) is forwarded. Everything else returns `approval_required` and never reaches the service. Agents can run `list_tools` to see which are which.
-- **Renewal:** `nexus-keyring` renews an expiring sign-in with the client Nexus registered, before the server uses it.
-- **Isolation:** the signed-in account, not one resource. The dialog says so.
-
-### Limiting a binding to one resource
-
-By default a signed-in service covers the whole account. For services whose
-tools take a resource argument, a binding can be limited to one project, site or
-base, and the limit is generic: it is data, not code.
-
-- **Data:** a `scope` row in `mcp/services.json` names the argument(s) the service's tools use for the resource, for example `{ "label": "project", "args": ["projectId", "project_id"], "verified": false }`.
-- **Setting it:** Project → Bindings → the service → "Limit to one project". The value is saved in the app's own config folder (`binding-scopes.json`), never in the project folder, so an agent cannot widen it.
-- **Enforcement, on every call:** Nexus reads the tool's own input schema. A tool that takes the argument gets the bound value forced in; naming a different value is refused; a tool that cannot be limited (an account-wide list or search) is refused. Only top-level arguments are checked.
-- **Wrong data fails safe:** a wrong argument name makes the limit refuse more tools, never fewer.
-- **Checking a new row:** sign in to the service, run `list_tools` through Nexus, and read `limitable` on each tool. Fix the argument names until the tools you expect are limitable, then set `verified` to true.
-
-All rows are `verified: false` until each service has been signed in to.
+- **Sign-in:** finds the service's OAuth addresses from its MCP URL, registers Nexus as a client on the spot (no app to register), and signs in with PKCE. Tokens go straight to the OS keychain from the desktop app; no page or agent sees them.
+- **Least access:** asks only for scopes that read (`read`, `*:read`, `viewer`), plus `offline_access` so the sign-in can renew. A scope that also names a write word (`write`, `update`, `create`, `delete`, `admin`, `manage` and similar) is never asked for. A service that advertises no read scope gets none requested, and Nexus's own rule below is the only limit.
+- **Read-only rule:** only a tool that declares `readOnlyHint: true` (and not `destructiveHint`) is forwarded. A write that declares `destructiveHint: false` runs only when the account's mode is `safe-writes`. Everything else is blocked and never reaches the service. Nexus trusts these labels (see `SECURITY.md`).
+- **Renewal:** `nexus serve` renews an expiring sign-in with the client Nexus registered, before it uses the token, and once more after a 401.
+- **Isolation:** the signed-in account, not one resource.
 
 Known limits: a service with a narrow read scope may expose fewer tools (Sentry
 advertises only `org:read` as a read scope); a service that restricts which
 clients may connect (Vercel, Figma) will refuse registration until Nexus is
-approved; tools that do not set `readOnlyHint` need approval even if they only read.
+approved; tools that do not set `readOnlyHint` are blocked even if they only read.
 
 ## Sources
 

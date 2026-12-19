@@ -1,50 +1,54 @@
 # Repository Guidelines
 
-Source of truth: Notion paper “Nexus — Product & Technical Strategy” + `CONTEXT.md` + `docs/DECISIONS.md` (open items in `docs/OPEN-QUESTIONS.md`).
+Read first: `README.md`, `CONTEXT.md` (words and rules), `SECURITY.md` (threat model), `docs/DECISIONS.md` and `docs/v1-rust-plan.md` (plan, what is and is not verified). Where a doc and the code disagree, the code and its tests are right and the doc is a bug to fix.
 
-## Project Structure
+## Project structure
 
-Nexus Guard has two related interfaces and a small MCP bridge:
+- `nexus-rs/` is the product: one Cargo workspace.
+  - `crates/nexus-core`: accounts, policy, audit log, config folder, secrets (keychain), the service catalog. No network code.
+  - `crates/nexus-mcp`: the local MCP server (`axum` and `rmcp`) and the upstream client.
+  - `crates/nexus-auth`: sign-in flows and token refresh.
+  - `crates/nexus-app`: the one `nexus` binary. `nexus serve` is the server; no arguments opens the iced control panel. Also agent connect, the login service and update checks.
+  - `packaging/`: unsigned bundle and smoke-test scripts, icons.
+- `docs/`: plan, decisions, manual tests, screenshots. `docs/old-app/` is history of the earlier Node and Tauri app; do not update it.
+- `nexus guard website/`: a separate Vite and Cloudflare site with its own `package.json`.
+- `.github/`: CI and Dependabot. `release.yml` is stale and is replaced by hand (see `docs/release-workflow-draft.md`).
 
-- `src/` — React and TypeScript desktop UI.
-- `src-tauri/` — Tauri and Rust desktop code, including keychain access and Rust tests in `src-tauri/tests/`.
-- `mcp/` — the Nexus MCP server, provider rules, and Node test files.
-- `nexus guard website/` — the separate Vite/Cloudflare website.
-- `public/` — desktop web assets; `src-tauri/icons/` — desktop icons.
-- `docs/` — product, feasibility, and validation notes. Keep these aligned with real behavior.
+`.nexus/` and any local config are ignored by Git. Never commit keys, tokens, passwords or audit data.
 
-`.nexus/` stores local project identity and is ignored by Git. Never commit keys, tokens, passwords, or local audit data.
+## Build, test and run
 
-## Build, Test, and Development Commands
-
-Run from the repository root:
-
-```sh
-npm install             # install desktop dependencies
-npm run dev             # start the Vite UI
-npm run build           # type-check and build the desktop web UI
-npm run tauri dev       # open the native Tauri app
-npm run test:mcp        # run all MCP bridge tests
-cargo test --manifest-path src-tauri/Cargo.toml  # run Rust tests
-```
-
-For the website, run from `nexus guard website/`:
+Run from `nexus-rs/`:
 
 ```sh
-npm install
-npm run dev
-npm run build
-npm run deploy         # build and deploy with Wrangler; use only when release is intended
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features nexus-app/demo -- -D warnings
+cargo test --workspace
+cargo run -p nexus-app                     # control panel
+cargo run -p nexus-app -- serve            # server in the foreground
+NEXUS_CONFIG_DIR=/tmp/nexus-demo cargo run -p nexus-app --features demo -- --demo   # panel with fakes
 ```
 
-## Coding Style and Naming
+Set `CARGO_TARGET_DIR` to a folder outside the repository if you share builds; a build takes several GB. Do not create `target/` inside a worktree you will clean up.
 
-Use two spaces in Markdown and the existing TypeScript/Rust formatting style. Keep TypeScript strict and avoid unused variables; `npm run build` checks this. Use `PascalCase` for React components, `camelCase` for functions and values, and kebab-case for new documentation filenames. Keep security decisions in the MCP policy modules instead of duplicating them in UI code.
+CI (`.github/workflows/ci.yml`) runs fmt, clippy with warnings denied, and the tests on Linux, macOS and Windows. Windows treats warnings as errors too: put unix-only items and imports inside `#[cfg(unix)]`.
 
-## Testing Guidelines
+## Coding style
 
-MCP tests use Node's built-in test runner and follow `*.test.mjs`. Add tests beside the code they cover, especially for isolation, approval, write blocking, and secret-free logging. Run `npm run test:mcp` before submitting changes. Add Rust tests under `src-tauri/tests/` when changing native behavior.
+- Rust 2024, `rust-version` 1.88, `unsafe_code = "forbid"` for the whole workspace. Use the existing `rustfmt` style; two spaces in Markdown; kebab-case for new documentation files.
+- iced is pinned to 0.14.0 with the software renderer (`tiny-skia`) only. Do not enable `wgpu`.
+- Keep security decisions in `nexus-core` (`policy`, `gateway`) and `nexus-auth` (`policy`). The UI shows decisions; it never makes them or copies the rules.
+- Decisions are `allow` or `block`. There is no approval step.
+- No secret-holding type prints its value: the types in `nexus-auth` have neither `Debug` nor `Display` (a compile-time test enforces it), and `Secret` in `nexus-core` prints `[redacted]`. Error text is fixed wording that never repeats a provider's own words, a path, a token or an address with a query.
 
-## Commits and Pull Requests
+## Testing rules
 
-This checkout has no Git commit history yet, so no existing message style can be confirmed. Use short imperative subjects, for example `Block unapproved provider writes`. Pull requests should explain the user-visible change, list verification commands, link related issues or docs, and include screenshots or a short recording for UI changes. Call out any security or configuration impact clearly.
+- Tests use temporary folders, the in-memory secret store, fake providers on 127.0.0.1 and fake service managers. A test must never write to, or read from, the real home, `~/.claude*`, `~/.codex`, `~/.config/opencode`, `~/.cursor`, `~/.gemini`, `~/.config/systemd`, `~/Library/LaunchAgents`, the real config folder or the real keychain. `nexus-app`'s `guard` module panics in tests if one tries.
+- Put tests beside the code they cover (`src/tests/` in `nexus-app`, `tests/` in the other crates). Cover isolation, write blocking, refusal before any provider call, and secret-free output whenever you touch those areas.
+- Test secrets are obvious fakes. No real token, key or personal address in a test, snapshot, doc or log.
+- Tests that need something real (a real keychain, a real provider) are `#[ignore]` or are manual steps in `docs/m3-manual-test.md` and `docs/m5-manual-test.md`.
+
+## Commits and pull requests
+
+Use short imperative subjects, for example `Block unapproved provider writes`. A pull request explains the user-visible change, lists the verification commands you ran, links the related docs or issues, and includes screenshots (`docs/ui-screenshots`) for UI changes. Call out any security or configuration impact clearly. Do not change `.github/workflows/release.yml` or add signing keys, tags or releases in an ordinary change.

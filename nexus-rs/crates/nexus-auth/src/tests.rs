@@ -211,6 +211,25 @@ fn asks_only_for_read_scopes() {
     assert!(read_scopes(&strings(&["threads", "spread"])).is_empty());
     // A scope that also allows writing is never picked.
     assert!(read_scopes(&strings(&["read_write", "full_access:read"])).is_empty());
+    // "read" first does not make a scope read-only: audit finding F58 (`issues:read_update`).
+    assert!(
+        read_scopes(&strings(&[
+            "issues:read_update",
+            "contents:read_edit",
+            "files:read.create",
+            "repo:read_send"
+        ]))
+        .is_empty()
+    );
+    // Real read scopes next to them still come through.
+    assert_eq!(
+        read_scopes(&strings(&[
+            "issues:read_update",
+            "issues:read",
+            "projects:viewer"
+        ])),
+        strings(&["issues:read", "projects:viewer"])
+    );
 }
 
 /// The example in RFC 7636, appendix B.

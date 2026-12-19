@@ -51,8 +51,14 @@ pub(crate) fn read_scopes(supported: &[String]) -> Vec<String> {
         .filter(|scope| {
             let reads =
                 is_word(scope, "read") || is_word(scope, "viewer") || is_word(scope, "view");
+            // Any word that says the scope can change something. `issues:read_update`
+            // starts with "read" and still writes, so a scope is refused when it holds
+            // one of these words anywhere, whatever else it says.
             let writes = [
-                "write", "admin", "delete", "manage", "all", "full", "access",
+                "write", "writes", "admin", "delete", "deletes", "manage", "all", "full", "access",
+                "update", "updates", "create", "creates", "edit", "edits", "modify", "send",
+                "post", "put", "patch", "execute", "push", "publish", "upload", "insert", "remove",
+                "change", "owner", "root", "grant", "revoke", "invite", "deploy", "import",
             ]
             .iter()
             .any(|bad| is_word(scope, bad));

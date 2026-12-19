@@ -1,0 +1,25 @@
+# Dependabot: weekly update pull requests for the Rust workspace, the actions used by
+# the workflows, and the separate website. Review each one; security-relevant crates
+# (rmcp, rustls, ring, reqwest) deserve a read of the changelog before merging.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /nexus-rs
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      rust-patch-and-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: "/nexus guard website"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
