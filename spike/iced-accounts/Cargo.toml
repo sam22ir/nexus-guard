@@ -1,0 +1,14 @@
+[package]
+name = "iced-accounts"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+iced = "=0.14.0"
+
+[profile.release]
+lto = "thin"
+strip = true
