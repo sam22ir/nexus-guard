@@ -1444,6 +1444,165 @@ fn scan_direct_keys(workspace_path: String) -> Vec<DirectKey> {
     found
 }
 
+/// A service a project folder points at, read from its own config files.
+/// `target` is an identifier (repo, project ref, project id); never a secret.
+/// `source` names the file it came from.
+#[derive(Debug, Serialize, PartialEq)]
+struct DetectedService {
+    provider: String,
+    target: String,
+    source: String,
+}
+
+/// Largest config file detection reads. Bigger files are skipped.
+const DETECT_MAX_BYTES: u64 = 256 * 1024;
+
+const SUPABASE_URL_KEYS: [&str; 4] = ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "VITE_SUPABASE_URL", "EXPO_PUBLIC_SUPABASE_URL"];
+
+fn read_bounded(path: &Path) -> Option<String> {
+    if fs::metadata(path).map(|meta| meta.len() > DETECT_MAX_BYTES).unwrap_or(true) {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+/// Letters, digits, `-`, `_` and `.` only, within `max` bytes. Keeps detected
+/// identifiers free of quotes, URL parts, and anything that looks like a credential.
+fn is_identifier(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// `owner/repo` from a GitHub remote URL: https, ssh:// or scp-like `git@github.com:`.
+/// URLs with embedded credentials do not match any prefix, so they are ignored.
+fn github_repo_from_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_matches('"');
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("http://github.com/"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() || !is_identifier(owner, 39) || !is_identifier(repo, 100) {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// The GitHub `owner/repo` of the `origin` remote in a `.git/config` text.
+fn github_repo_from_git_config(raw: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_origin = line.starts_with("[remote") && line.contains("\"origin\"");
+            continue;
+        }
+        if in_origin {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == "url" {
+                    return github_repo_from_url(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `project_id` from `supabase/config.toml`.
+fn supabase_ref_from_config_toml(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let Some(value) = line.trim().strip_prefix("project_id").and_then(|rest| rest.trim_start().strip_prefix('=')) else {
+            continue;
+        };
+        let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+        return is_identifier(value, 64).then(|| value.to_string());
+    }
+    None
+}
+
+/// The `<ref>` of a `https://<ref>.supabase.co` value in a SUPABASE_URL-style
+/// variable. Only those variable names are looked at; no other value is read
+/// into the result, so secret keys in the same file never leave this function.
+fn supabase_ref_from_env(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let Some((name, value)) = line.split_once('=') else { continue };
+        if !SUPABASE_URL_KEYS.contains(&name.trim()) {
+            continue;
+        }
+        let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+        let Some(host) = value.strip_prefix("https://") else { continue };
+        let Some(subdomain) = host.split(['/', '?', '#']).next().and_then(|h| h.strip_suffix(".supabase.co")) else { continue };
+        if !subdomain.is_empty() && subdomain.len() <= 64 && subdomain.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some(subdomain.to_string());
+        }
+    }
+    None
+}
+
+/// `projectId` from `.vercel/project.json`.
+fn vercel_project_id(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let id = value.get("projectId")?.as_str()?;
+    is_identifier(id, 64).then(|| id.to_string())
+}
+
+/// `projects.default` from `.firebaserc`.
+fn firebase_default_project(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let id = value.get("projects")?.get("default")?.as_str()?;
+    is_identifier(id, 64).then(|| id.to_string())
+}
+
+fn detected(provider: &str, target: String, source: &str) -> DetectedService {
+    DetectedService { provider: provider.to_string(), target, source: source.to_string() }
+}
+
+/// Services this folder points at, from its own config files. Read-only, names
+/// and identifiers only. Each source is independent: a missing or unreadable
+/// file just contributes nothing.
+fn detect_services_in(root: &Path) -> Vec<DetectedService> {
+    let mut found = Vec::new();
+    if let Some(repo) = read_bounded(&root.join(".git").join("config")).and_then(|raw| github_repo_from_git_config(&raw)) {
+        found.push(detected("GitHub", repo, ".git/config"));
+    }
+    let supabase = read_bounded(&root.join("supabase").join("config.toml"))
+        .and_then(|raw| supabase_ref_from_config_toml(&raw))
+        .map(|reference| (reference, "supabase/config.toml"))
+        .or_else(|| {
+            [".env", ".env.local", ".env.development"].iter().find_map(|file| {
+                read_bounded(&root.join(file)).and_then(|raw| supabase_ref_from_env(&raw)).map(|reference| (reference, *file))
+            })
+        });
+    if let Some((reference, source)) = supabase {
+        found.push(detected("Supabase", reference, source));
+    }
+    if let Some(id) = read_bounded(&root.join(".vercel").join("project.json")).and_then(|raw| vercel_project_id(&raw)) {
+        found.push(detected("Vercel", id, ".vercel/project.json"));
+    }
+    if let Some(id) = read_bounded(&root.join(".firebaserc")).and_then(|raw| firebase_default_project(&raw)) {
+        found.push(detected("Firebase", id, ".firebaserc"));
+    }
+    found
+}
+
+/// Detect the services a project folder uses, so the Add Project flow can
+/// offer them. Returns identifiers and file names only, never secret values.
+#[tauri::command]
+fn detect_project_services(workspace_path: String) -> Vec<DetectedService> {
+    let root = expand_workspace_path(&workspace_path);
+    let Ok(root) = fs::canonicalize(&root) else { return Vec::new() };
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    detect_services_in(&root)
+}
+
 /// Create a project folder (and parents) for the Add Project flow.
 #[tauri::command]
 fn create_project_folder(workspace_path: String) -> Result<String, String> {
@@ -3118,6 +3277,7 @@ pub fn run() {
             scan_project_mcp,
             inspect_project_folder,
             scan_direct_keys,
+            detect_project_services,
             create_project_folder,
             current_user,
             verify_supabase_connection,
@@ -3256,6 +3416,70 @@ mod agent_setup_tests {
         let found = scan_direct_keys(dir.to_string_lossy().into_owned());
         assert_eq!(found, vec![DirectKey { file: ".env".into(), name: "GH_TOKEN".into(), service: "GitHub".into() }]);
         assert!(scan_direct_keys(dir.join("missing").to_string_lossy().into_owned()).is_empty());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn github_remote_urls_give_owner_and_repo_only() {
+        assert_eq!(github_repo_from_url("https://github.com/sam22ir/nexus-guard.git"), Some("sam22ir/nexus-guard".into()));
+        assert_eq!(github_repo_from_url("https://github.com/sam22ir/x"), Some("sam22ir/x".into()));
+        assert_eq!(github_repo_from_url("git@github.com:sam22ir/x.git"), Some("sam22ir/x".into()));
+        assert_eq!(github_repo_from_url("ssh://git@github.com/sam22ir/x.git"), Some("sam22ir/x".into()));
+        assert_eq!(github_repo_from_url("https://github.com/sam22ir/x/tree/main"), None);
+        assert_eq!(github_repo_from_url("https://gitlab.com/sam22ir/x.git"), None);
+        // Credentials embedded in the URL must never be parsed into the result.
+        assert_eq!(github_repo_from_url("https://user:ghp_secret@github.com/sam22ir/x.git"), None);
+    }
+
+    #[test]
+    fn git_config_uses_only_the_origin_remote() {
+        let raw = "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://github.com/other/fork.git\n[remote \"origin\"]\n\turl = git@github.com:sam22ir/koupa.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+        assert_eq!(github_repo_from_git_config(raw), Some("sam22ir/koupa".into()));
+        assert_eq!(github_repo_from_git_config("[remote \"upstream\"]\n\turl = https://github.com/a/b.git\n"), None);
+    }
+
+    #[test]
+    fn supabase_refs_come_from_config_or_the_url_variable_only() {
+        assert_eq!(supabase_ref_from_config_toml("project_id = \"abcdefghijklmnop\"\n[api]\nport = 54321"), Some("abcdefghijklmnop".into()));
+        let env = "SUPABASE_SERVICE_ROLE_KEY=sb_secret_TOPSECRET\nNEXT_PUBLIC_SUPABASE_URL=\"https://abcdefghijklmnop.supabase.co\"\nSUPABASE_ACCESS_TOKEN=sbp_TOPSECRET\n";
+        assert_eq!(supabase_ref_from_env(env), Some("abcdefghijklmnop".into()));
+        assert_eq!(supabase_ref_from_env("VITE_SUPABASE_URL=https://evil.example.com\n"), None);
+        assert_eq!(supabase_ref_from_env("SUPABASE_URL=https://user@x.supabase.co.evil.com\n"), None);
+    }
+
+    #[test]
+    fn project_services_detected_without_secret_values() {
+        let dir = unique_dir("nexus-detect-services");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git").join("config"), "[remote \"origin\"]\n\turl = https://github.com/sam22ir/x.git\n").unwrap();
+        // A .env with secret keys and no SUPABASE_URL-style variable yields no Supabase entry.
+        fs::write(dir.join(".env"), "SUPABASE_SERVICE_ROLE_KEY=sb_secret_TOPSECRET\nSTRIPE_SECRET_KEY=sk_live_TOPSECRET\n").unwrap();
+        fs::create_dir_all(dir.join(".vercel")).unwrap();
+        fs::write(dir.join(".vercel").join("project.json"), r#"{"projectId":"prj_abc123","orgId":"team_x"}"#).unwrap();
+        fs::write(dir.join(".firebaserc"), r#"{"projects":{"default":"koupa-app"}}"#).unwrap();
+
+        let found = detect_project_services(dir.to_string_lossy().into_owned());
+        let summary: Vec<(&str, &str)> = found.iter().map(|s| (s.provider.as_str(), s.target.as_str())).collect();
+        assert_eq!(summary, [("GitHub", "sam22ir/x"), ("Vercel", "prj_abc123"), ("Firebase", "koupa-app")]);
+        assert!(!serde_json::to_string(&found).unwrap().contains("TOPSECRET"));
+
+        // Supabase from the URL variable, while the same .env keeps its secrets out of the result.
+        fs::write(dir.join(".env.local"), "SUPABASE_URL=https://abcdefghijklmnop.supabase.co\nSUPABASE_SERVICE_ROLE_KEY=sb_secret_TOPSECRET\n").unwrap();
+        let found = detect_project_services(dir.to_string_lossy().into_owned());
+        let supabase: Vec<&DetectedService> = found.iter().filter(|s| s.provider == "Supabase").collect();
+        assert_eq!(supabase, vec![&DetectedService { provider: "Supabase".into(), target: "abcdefghijklmnop".into(), source: ".env.local".into() }]);
+        assert!(!serde_json::to_string(&found).unwrap().contains("TOPSECRET"));
+
+        assert!(detect_project_services(dir.join("missing").to_string_lossy().into_owned()).is_empty());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn oversized_or_malformed_config_is_ignored() {
+        let dir = unique_dir("nexus-detect-bad");
+        fs::write(dir.join(".firebaserc"), "{ not json").unwrap();
+        fs::write(dir.join(".env"), format!("SUPABASE_URL=https://abcdefghijklmnop.supabase.co\n{}", "#".repeat(300 * 1024))).unwrap();
+        assert!(detect_services_in(&dir).is_empty(), "malformed JSON and oversized .env contribute nothing");
         fs::remove_dir_all(&dir).ok();
     }
 
