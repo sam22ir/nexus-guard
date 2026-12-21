@@ -21,7 +21,7 @@ Decisions for the Rust rebuild. The reasons and the evidence are in `docs/v1-rus
 | 2026-12-19 | `request_access` stays in the audit log, marked `check: true` | Locked | M5 decisions |
 | 2026-12-19 | Update checking only: a signed manifest, a strictly newer version, a link to the release page. Nothing is downloaded or run | Locked | M5 decisions |
 | 2026-12-19 | The old Node, Tauri and React stack is removed from the tree; history keeps it. Nothing in history is rewritten | Locked | M6 decisions |
-| 2026-12-19 | Licence `MIT OR Apache-2.0`, copyright holder "Nexus Guard contributors" | Proposed: the owner must confirm before the repo goes public | M6 decisions |
+| 2026-12-19 | Licence `MIT OR Apache-2.0`, copyright holder "Nexus Guard contributors" | Superseded 2026-12-21 | M6 decisions |
 | 2026-12-19 | Security reports go through GitHub private vulnerability reporting | Proposed: the maintainer must enable it | M6 decisions |
 | 2026-12-19 | Removing an account deletes its keychain entry first and never waits on a provider; asking the provider to revoke (RFC 7009) is a best-effort second step with a short limit and no retry, and the panel says per account what happened | Locked | M7 decisions |
 | 2026-12-19 | GitHub accounts are revoked by hand (revoking needs the app's client secret, which Nexus does not hold); Supabase advertises no revocation endpoint | Locked | M7 decisions |

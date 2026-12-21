@@ -79,7 +79,7 @@ Five warnings remain. None has a fix to apply:
 | `zbus_names` 4.3.5, `zvariant` 5.15.1, zvariant_derive 5.15.1 | RUSTSEC-2026-0371, -0370, -0372, unmaintained | `zbus` comes in through iced (`mundy`) and through `keyring` (`secret-service`); waits for those |
 | `lru` 0.16.4 | RUSTSEC-2026-0253, unsound (use-after-free if `LruCache::pop` panics) | In the lock only under `cryoglyph`, the wgpu text renderer, which this build does not enable (iced is pinned to the software renderer); `cargo tree -i lru` finds no path from `nexus-app`. No compatible newer version exists in the lock |
 
-`cargo-audit` is not in CI: the user asked for that. To run it: `cargo install cargo-audit --locked`, then `cargo audit` from `nexus-rs/`. Dependabot (cargo) is on and will propose the updates when upstream ships them.
+`cargo-audit` is not in CI: the user asked for that. To run it: `cargo install cargo-audit --locked`, then `cargo audit` from `nexus-rs/`. Dependabot was removed on 2026-12-21 when the project stopped being maintained, so no updates are proposed.
 
 **Website** (`nexus guard website/package-lock.json`). `npm audit --package-lock-only` (npm 11.16.0, nothing installed, no file changed): 9 vulnerabilities, 1 critical, 7 high, 1 moderate, every one with a fix that needs no major-version change. With `--omit=dev`: 2 (1 critical, 1 high), both in production dependencies as npm counts them. **Nothing was fixed**: the website is stale (see M6 decisions) and changing its lock file is the owner's call.
 
