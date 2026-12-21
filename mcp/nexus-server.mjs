@@ -19,6 +19,8 @@ import { classify, decideGuard, resolveOverride } from "./guard-policy.mjs";
 import { curatedDecision, isReadTool, normalizeProvider, providerTier, serviceMcpUrl, remoteToolDecision, remoteToolKind, serviceScopeSpec, scopeArgOf, applyResourceScope } from "./providers.mjs";
 import { readWriteGrant } from "./write-grants.mjs";
 import { readBindingScope } from "./binding-scopes.mjs";
+import { loginMissingHint, notLinkedHint } from "./deep-links.mjs";
+import { summarizeLinkedServices } from "./linked-services.mjs";
 
 // Phase 1 (Guard hide, MVP): Guard extras (overrides, cost axis, escape hatch)
 // are OFF unless GUARD_ENABLED=1/true. Routing enforcement (read-allow/block)
@@ -592,7 +594,7 @@ async function readSupabaseToken(projectId, connectionId) {
 
 async function withSupabase(context, dependencies, action) {
   const connection = approvedSupabase(context);
-  if (!connection) throw new Error("No approved Supabase connection is set up for this project.");
+  if (!connection) throw new Error(`No approved Supabase connection is set up for this project.${notLinkedHint(context.project_id, "supabase")}`);
   let token;
   try {
     token = await dependencies.getToken(context.project_id, connection.connection_id);
@@ -607,6 +609,9 @@ async function withSupabase(context, dependencies, action) {
       }
     } else {
       const msg = error instanceof Error ? error.message : String(error);
+      if (/token is missing/i.test(msg)) {
+        throw new Error(`APPROVAL_REQUIRED: No Supabase login is saved for this binding. Sign in to Supabase in Nexus Guard, then re-check.${loginMissingHint()}`);
+      }
       if (/expir|revok|auth|approval/i.test(msg)) {
         throw new Error("APPROVAL_REQUIRED: Supabase rejected the saved approval (expired or revoked). Reconnect Supabase in Connections, then re-check.");
       }
@@ -839,6 +844,9 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
         }
       } else {
         const msg = error instanceof Error ? error.message : String(error);
+        if (/token is missing/i.test(msg)) {
+          throw new Error(`APPROVAL_REQUIRED: No GitHub login is saved for this binding. Sign in to GitHub in Nexus Guard, then re-check.${loginMissingHint()}`);
+        }
         if (/expir|revok|auth|approval/i.test(msg)) {
           throw new Error("APPROVAL_REQUIRED: GitHub rejected the saved approval (expired or revoked). Reconnect GitHub in Connections, then re-check.");
         }
@@ -1045,7 +1053,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
       // A resolved context call is the first thing an agent does; recording it
       // lets the desktop app show "your agent reached Nexus" during setup.
       await audit({ ...auditRecord({ sessionId: auditSid, context, connection: null, operation: CONTEXT_TOOL, decision: "allow", reason: null }), __context: context });
-      return jsonResult({ ...context, safety: "Connection identity only. No credentials are returned.", ...(deprecated ? { deprecated: true, deprecation: "Use nexus.context instead. This alias will be removed next release." } : {}) });
+      return jsonResult({ ...context, linked_services: await summarizeLinkedServices(context), safety: "Connection identity and limits only. No credentials are returned.", ...(deprecated ? { deprecated: true, deprecation: "Use nexus.context instead. This alias will be removed next release." } : {}) });
     }
     if (name === CHECK_TOOL_LEGACY) {
       const matching = context.connections.filter(({ provider }) => provider.toLowerCase() === String(args.provider).toLowerCase());
@@ -1065,7 +1073,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
           return blocked("That target does not belong to this project. Use the configured project connection, or ask the developer to add it.", { operation });
         }
         const connection = preConnection ?? approvedGitHub(context);
-        if (!connection) return blocked("No approved GitHub connection belongs to this project. Reconnect GitHub in Connections, then retry.");
+        if (!connection) return blocked(`No approved GitHub connection belongs to this project. Reconnect GitHub in Connections, then retry.${notLinkedHint(context.project_id, "github")}`);
         if (args.target && args.target !== connection.target && args.target !== connection.resource) {
           await audit({ ...auditRecord({ sessionId: auditSid, context, connection, operation, decision: "block", reason: "cross-project target" }), __context: context });
           return blocked("That target does not belong to this project. Use the configured project connection, or ask the developer to add it.", { operation });
@@ -1086,7 +1094,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
         if (!connection) {
           const crossTarget = base && (isCrossAccountTarget(base, args) || isCrossAccount(args, base, context));
           await audit({ ...auditRecord({ sessionId: auditSid, context, connection: base, operation, decision: "block", reason: crossTarget ? "cross-account target" : "no approved connection" }), __context: context });
-          return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : `No approved ${String(args.provider)} connection belongs to this project (${tier} tier defaults to approval). Ask the developer to connect it, then retry.`, { operation });
+          return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : `No approved ${String(args.provider)} connection belongs to this project (${tier} tier defaults to approval). Ask the developer to connect it, then retry.${notLinkedHint(context.project_id, provider)}`, { operation });
         }
         const policy = decideCuratedExecute({ provider, operation, env: connection.environment ?? context.environment });
         const withOverride = applyOverride(policy, connection, context);
@@ -1100,7 +1108,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
         return blocked("That target does not belong to this project. Use the configured project connection, or ask the developer to add it.", { operation });
       }
       const connection = preConnection ?? approvedSupabase(context);
-      if (!connection) return blocked("No approved Supabase connection belongs to this project. Reconnect Supabase in Connections, then retry.");
+      if (!connection) return blocked(`No approved Supabase connection belongs to this project. Reconnect Supabase in Connections, then retry.${notLinkedHint(context.project_id, "supabase")}`);
       if (args.target && args.target !== connection.target && args.target !== connection.resource) {
         await audit({ ...auditRecord({ sessionId: auditSid, context, connection, operation, decision: "block", reason: "cross-project target" }), __context: context });
         return blocked("That target does not belong to this project. Use the configured project connection, or ask the developer to add it.", { operation });
@@ -1128,7 +1136,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
           const base = approvedGitHub(context);
           const crossTarget = base && (isCrossAccountTarget(base, args) || isCrossAccountTarget(base, opArgs) || isCrossAccount(args, base, context) || isCrossAccount(opArgs, base, context));
           await audit({ ...auditRecord({ sessionId: auditSid, context, connection: base, operation, decision: "block", reason: crossTarget ? "cross-account target" : "no approved connection" }), __context: context });
-          return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : "No approved GitHub connection belongs to this project. Reconnect GitHub in Connections, then retry.", { operation });
+          return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : `No approved GitHub connection belongs to this project. Reconnect GitHub in Connections, then retry.${notLinkedHint(context.project_id, "github")}`, { operation });
         }
         return executeGitHubOperation(context, connection, operation, opArgs, execOpts(args));
       }
@@ -1140,7 +1148,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
           const base = approvedCurated(context, provider);
           const crossTarget = base && (isCrossAccountTarget(base, args) || isCrossAccountTarget(base, opArgs) || isCrossAccount(args, base, context) || isCrossAccount(opArgs, base, context));
           await audit({ ...auditRecord({ sessionId: auditSid, context, connection: base, operation, decision: "block", reason: crossTarget ? "cross-account target" : "no approved connection" }), __context: context });
-          return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : `No approved ${String(args.provider)} connection belongs to this project (${tier} tier defaults to approval). Ask the developer to connect it, then retry.`, { operation });
+          return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : `No approved ${String(args.provider)} connection belongs to this project (${tier} tier defaults to approval). Ask the developer to connect it, then retry.${notLinkedHint(context.project_id, provider)}`, { operation });
         }
         if (serviceMcpUrl(provider)) return executeRemoteOperation(context, connection, provider, operation, opArgs, { auditSessionId: auditSid });
         return executeCuratedOperation(context, connection, provider, operation, { auditSessionId: auditSid });
@@ -1153,7 +1161,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
         const base = approvedSupabase(context);
         const crossTarget = base && (isCrossAccountTarget(base, args) || isCrossAccountTarget(base, opArgs) || isCrossAccount(args, base, context) || isCrossAccount(opArgs, base, context));
         await audit({ ...auditRecord({ sessionId: auditSid, context, connection: base, operation, decision: "block", reason: crossTarget ? "cross-account target" : "no approved connection" }), __context: context });
-        return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : "No approved Supabase connection belongs to this project. Reconnect Supabase in Connections, then retry.", { operation });
+        return blocked(crossTarget ? "That target does not belong to this project. Use the configured project connection, or ask the developer to add it." : `No approved Supabase connection belongs to this project. Reconnect Supabase in Connections, then retry.${notLinkedHint(context.project_id, "supabase")}`, { operation });
       }
       return executeSupabaseOperation(context, connection, operation, opArgs, execOpts(args));
     }
@@ -1169,7 +1177,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
           await audit({ ...auditRecord({ sessionId: auditSid, context, connection: base, operation: name, decision: "block", reason: "cross-account target" }), __context: context });
           return blocked("That target does not belong to this project. Use the configured project connection, or ask the developer to add it.", { operation: name });
         }
-        return blocked("No approved GitHub connection belongs to this project. Reconnect GitHub in Connections, then retry.");
+        return blocked(`No approved GitHub connection belongs to this project. Reconnect GitHub in Connections, then retry.${notLinkedHint(context.project_id, "github")}`);
       }
       const connection = approvedGitHub(context, args);
       return executeGitHubOperation(context, connection, upstreamName, args, { auditSessionId: auditSid });
@@ -1195,7 +1203,7 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
         await audit({ ...auditRecord({ sessionId: auditSid, context, connection: base, operation: name, decision: "block", reason: "cross-account target" }), __context: context });
         return blocked("That target does not belong to this project. Use the configured project connection, or ask the developer to add it.", { operation: name });
       }
-      return blocked("No approved Supabase connection belongs to this project. Reconnect Supabase in Connections, then retry.");
+      return blocked(`No approved Supabase connection belongs to this project. Reconnect Supabase in Connections, then retry.${notLinkedHint(context.project_id, "supabase")}`);
     }
     const upstreamName = name.slice(PROXY_PREFIX.length);
     if (Object.keys(args).some((key) => ["workspace_path", "project_ref", "project_id", "connection_id"].includes(key.toLowerCase()))) {
