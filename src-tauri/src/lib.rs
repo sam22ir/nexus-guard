@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::form_urlencoded;
 
+mod background;
 mod github_auth;
 #[allow(dead_code)] // refresh is used by the nexus-keyring helper, which shares this file
 mod mcp_oauth;
@@ -2539,6 +2540,12 @@ fn ensure_nexus_server(app: tauri::AppHandle) -> NexusServerStatus {
     ensure_nexus_server_running(&app)
 }
 
+/// The Settings toggle "Keep running in the background when the window is closed".
+#[tauri::command]
+fn set_keep_running_in_background(app: tauri::AppHandle, keep: bool) {
+    background::set_keep_running(&app, keep);
+}
+
 fn stop_nexus_server(app: &tauri::AppHandle) {
     use tauri::Manager;
     if let Ok(mut slot) = app.state::<NexusServer>().0.lock() {
@@ -3085,17 +3092,28 @@ pub fn run() {
             // something to reach without a terminal.
             let handle = app.handle().clone();
             thread::spawn(move || { let _ = ensure_nexus_server_running(&handle); });
+            background::setup(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                { use tauri::Manager; stop_nexus_server(window.app_handle()); }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // With "keep running" on, closing only hides the window; the
+                // server stays up until Quit in the tray.
+                if background::keeps_running(window.app_handle()) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    use tauri::Manager;
+                    stop_nexus_server(window.app_handle());
+                }
             }
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_process::init());
+    let builder = builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![background::HIDDEN_ARG])));
     builder
         .manage(OAuthManager::default())
         .manage(NexusServer::default())
@@ -3104,6 +3122,7 @@ pub fn run() {
         // before matching request args. The frontend must therefore send camelCase
         // keys (workspacePath, projectId, …) even though Rust names stay snake_case.
         .invoke_handler(tauri::generate_handler![
+            set_keep_running_in_background,
             start_supabase_mcp_oauth,
             poll_supabase_mcp_oauth,
             keychain_save_secret,
