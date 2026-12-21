@@ -1,10 +1,8 @@
 # Security
 
-## Reporting a vulnerability
+## This project is no longer maintained
 
-Use GitHub's private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**. Do not open a public issue or pull request for a security problem. Give the version or commit, what you did, what you expected and what happened. Please do not include real tokens or keys; describe where they would appear instead.
-
-Nexus is alpha software with no released version yet. Only the current `master` is supported. There is no bounty.
+No vulnerability will be fixed and no report will be answered. Nexus is alpha software with no release of the current code. If you use it or fork it, you are responsible for its security. The rest of this page describes how it was built to behave and what it never protected against.
 
 ## What Nexus protects, and against whom
 
@@ -64,4 +62,4 @@ These are known and chosen, not bugs. Each is also a place a future change could
 
 ## Supply chain
 
-The workspace builds from `nexus-rs/Cargo.lock`. `rmcp` is pinned to an exact version because it sits on the security boundary. CI actions are pinned to full commit SHAs. Dependabot opens weekly update pull requests. `unsafe` code is forbidden in the workspace. The release workflow and signing are not set up yet (`docs/release-workflow-draft.md`).
+The workspace builds from `nexus-rs/Cargo.lock`. `rmcp` is pinned to an exact version because it sits on the security boundary. CI actions are pinned to full commit SHAs. Dependencies are no longer updated, so expect known vulnerabilities to build up in them over time. `unsafe` code is forbidden in the workspace. The release workflow and signing are not set up yet (`docs/release-workflow-draft.md`).

@@ -12,7 +12,7 @@ Read first: `README.md`, `CONTEXT.md` (words and rules), `SECURITY.md` (threat m
   - `packaging/`: unsigned bundle and smoke-test scripts, icons.
 - `docs/`: plan, decisions, manual tests, screenshots. `docs/old-app/` is history of the earlier Node and Tauri app; do not update it.
 - `nexus guard website/`: a separate Vite and Cloudflare site with its own `package.json`.
-- `.github/`: CI and Dependabot. `release.yml` is stale and is replaced by hand (see `docs/release-workflow-draft.md`).
+- `.github/`: CI. `release.yml` is stale and is replaced by hand (see `docs/release-workflow-draft.md`).
 
 `.nexus/` and any local config are ignored by Git. Never commit keys, tokens, passwords or audit data.
 

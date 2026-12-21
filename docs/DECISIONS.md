@@ -26,6 +26,7 @@ Decisions for the Rust rebuild. The reasons and the evidence are in `docs/v1-rus
 | 2026-12-19 | Removing an account deletes its keychain entry first and never waits on a provider; asking the provider to revoke (RFC 7009) is a best-effort second step with a short limit and no retry, and the panel says per account what happened | Locked | M7 decisions |
 | 2026-12-19 | GitHub accounts are revoked by hand (revoking needs the app's client secret, which Nexus does not hold); Supabase advertises no revocation endpoint | Locked | M7 decisions |
 | 2026-12-19 | `added-services.json` is read strictly (one bad entry makes the whole file damaged and it is never overwritten); a service may not take a built-in's name or id | Locked | M7 decisions |
+| 2026-12-21 | Licence Apache-2.0 only, replacing the proposed `MIT OR Apache-2.0`. The project is no longer maintained: no updates, fixes or releases; Dependabot removed | Locked | — |
 
 ## Standing rules
 

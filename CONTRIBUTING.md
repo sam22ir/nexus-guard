@@ -1,8 +1,6 @@
 # Contributing
 
-Thanks for helping. Nexus guards access to people's accounts, so the bar for changes that touch policy, sign-in or storage is "proved by a test". Read `AGENTS.md` (layout and rules), `CONTEXT.md` (words) and `SECURITY.md` (threat model) first.
-
-Do not report a vulnerability in an issue or pull request. Use the private route in `SECURITY.md`.
+**This project is no longer maintained.** Issues and pull requests will not be reviewed. The notes below are for people who fork it. Read `AGENTS.md` (layout and rules), `CONTEXT.md` (words) and `SECURITY.md` (threat model) first.
 
 ## Build and test
 
@@ -54,6 +52,6 @@ NEXUS_CONFIG_DIR=/tmp/nexus-serve cargo run -p nexus-app -- serve
 - Keep documentation true. If behaviour changes, change the doc in the same pull request. `docs/old-app/` is history; leave it alone.
 - Commit messages: a short imperative subject (`Block unapproved provider writes`), then why in a few lines. Pull requests list the commands you ran and include screenshots for UI changes.
 
-## Licence of contributions
+## Licence
 
-Unless you say otherwise, a contribution you submit is licensed under `MIT OR Apache-2.0`, like the rest of the project, with no extra terms (see the README).
+The project is licensed under the [Apache License 2.0](LICENSE).

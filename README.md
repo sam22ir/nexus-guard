@@ -2,6 +2,10 @@
 
 Connect your agents once. Link your services once.
 
+> **This project is no longer maintained.** Nexus Guard is open source under the [Apache License 2.0](LICENSE). There will be no more updates, bug fixes, security fixes or releases, and issues and pull requests will not be answered. It is an alpha: use it at your own risk. You are welcome to fork it.
+>
+> The downloads under GitHub Releases (v0.1.0 to v0.2.0) are the earlier Node and Tauri app, not the code on `master`. To get what is described here, build it from source.
+
 Nexus is a local bucket of services (Supabase, GitHub and 24 more), each with one or more signed-in accounts. A coding agent such as Claude Code, Codex, OpenCode, Cursor or Gemini CLI connects to Nexus once. On every call the agent names the service and the account. Nexus uses that account's credentials, enforces the rules below, and the agent never holds a key. You never sign out and back in to switch accounts.
 
 Status: **alpha**. Everything is built and tested against fakes and temporary folders on Linux, and the tests also run in CI on macOS and Windows. It has not yet been run against real provider accounts, real agents or a real login service on any system. The steps for that are in [docs/m3-manual-test.md](docs/m3-manual-test.md) and [docs/m5-manual-test.md](docs/m5-manual-test.md). Anything an agent does outside Nexus (direct provider CLIs, MCP servers or browsers) is unmanaged, not protected.
@@ -55,17 +59,6 @@ Unsigned bundles and a smoke test are in [nexus-rs/packaging](nexus-rs/packaging
 
 Settings live in `~/.config/nexus-guard/v1` (Linux), `~/Library/Application Support/nexus-guard/v1` (macOS) or `%APPDATA%\nexus-guard\v1` (Windows). Set `NEXUS_CONFIG_DIR` to use another folder.
 
-## Contributing and reporting problems
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability through GitHub's private reporting on the Security tab, as [SECURITY.md](SECURITY.md) describes, and not in a public issue.
-
 ## Licence
 
-Dual-licensed under either of
-
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT licence ([LICENSE-MIT](LICENSE-MIT))
-
-at your option. Unless you say otherwise, any contribution you submit for inclusion is dual-licensed as above, with no extra terms.
-
-> **For the maintainer, remove this note before publishing:** the licence choice (`MIT OR Apache-2.0`) and the copyright holder in `LICENSE-MIT` (`Nexus Guard contributors`) were picked by the M6 build session and still need your confirmation. The website folder (`nexus guard website/`) and its logos are covered by the same choice unless you decide otherwise.
+[Apache License, Version 2.0](LICENSE).
