@@ -2,8 +2,7 @@ name: Checks
 
 # Formatting, lints and every test of the Rust workspace in nexus-rs/ on Linux, macOS
 # and Windows, so a change that only works on one of them is caught before it ships.
-# Every action is pinned to a full commit SHA (the tag is in the comment); Dependabot
-# keeps them current.
+# Every action is pinned to a full commit SHA (the tag is in the comment).
 on:
   pull_request:
   push:

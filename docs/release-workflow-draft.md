@@ -21,7 +21,7 @@ Not in scope for the first release, and listed in the parity checklist as M-5: `
 
 ## Rules the workflow must follow
 
-- Every action pinned to a full commit SHA with the version in a trailing comment, as `ci.yml` does. Dependabot (`github-actions`) keeps them current.
+- Every action pinned to a full commit SHA with the version in a trailing comment, as `ci.yml` does.
 - Workflow-level `permissions: contents: read`. Only the final job that creates the release gets `contents: write`, and it uses the built-in `GITHUB_TOKEN` and the `gh` CLI. No third-party release action.
 - Trigger on `v*` tags and manual dispatch, and put every job that can see a signing secret in a GitHub **environment** (for example `release`) with required reviewers, so a pushed tag alone never reaches a secret. Turn on tag protection for `v*` in the repository settings.
 - Create the release as a **draft**. A person reads it, then publishes it.
