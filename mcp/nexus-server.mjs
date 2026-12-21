@@ -19,6 +19,7 @@ import { classify, decideGuard, resolveOverride } from "./guard-policy.mjs";
 import { curatedDecision, isReadTool, normalizeProvider, providerTier, serviceMcpUrl, remoteToolDecision, remoteToolKind, serviceScopeSpec, scopeArgOf, applyResourceScope } from "./providers.mjs";
 import { readWriteGrant } from "./write-grants.mjs";
 import { readBindingScope } from "./binding-scopes.mjs";
+import { findRegisteredProject } from "./project-root.mjs";
 
 // Phase 1 (Guard hide, MVP): Guard extras (overrides, cost axis, escape hatch)
 // are OFF unless GUARD_ENABLED=1/true. Routing enforcement (read-allow/block)
@@ -980,7 +981,12 @@ export function makeNexusServer({ workspace = process.cwd(), getToken = readSupa
     if (!server.getClientCapabilities()?.roots) return { ok: false, reason: "The agent does not share its workspace folder, so Nexus cannot tell which project this is. Register Nexus in the project with its workspace, then try again." };
     try {
       const result = await extra.sendRequest({ method: "roots/list" }, ListRootsResultSchema);
-      return pickWorkspaceFromRoots(result.roots);
+      const picked = pickWorkspaceFromRoots(result.roots);
+      if (!picked.ok) return picked;
+      // A global connection binds only to a registered project (or a subfolder of one).
+      const project = await findRegisteredProject(picked.workspace);
+      if (!project) return { ok: false, reason: "This agent's folder is not inside a Nexus project. Register that project in Nexus, or connect this agent to the project with its workspace, then try again." };
+      return { ok: true, workspace: project };
     } catch {
       return { ok: false, reason: "Nexus could not read the agent's workspace folder. Register Nexus in the project with its workspace, then try again." };
     }

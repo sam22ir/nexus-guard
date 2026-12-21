@@ -16,7 +16,16 @@ import { createNexusHttpServer } from "./nexus-http-server.mjs";
 async function workspace(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "nexus-roots-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  await fs.mkdir(path.join(dir, ".nexus"), { recursive: true }); // no project.json → unresolved, audit still writable
+  await fs.mkdir(path.join(dir, ".nexus"), { recursive: true });
+  // Registered project: roots only bind to folders inside a registered project.
+  await fs.writeFile(path.join(dir, ".nexus", "project.json"), JSON.stringify({ project: "Roots test" }));
+  return dir;
+}
+
+/** A folder that Nexus has NOT registered (no .nexus/project.json anywhere above it). */
+async function unregistered(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "nexus-unreg-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -57,12 +66,35 @@ test("pickWorkspaceFromRoots: exactly one absolute file root, nothing else", () 
   assert.equal(pickWorkspaceFromRoots([{ uri: 42 }, null]).ok, false);
 });
 
+test("global (roots) connection from an unregistered folder is refused and writes nothing", async (t) => {
+  const url = await boot(t);
+  const dir = await unregistered(t);
+  const client = await connect(t, url, { roots: [dir] });
+  const res = await call(client);
+  assert.equal(res.isError, true);
+  assert.match(JSON.stringify(res), /not inside a Nexus project/);
+  assert.equal(await auditExists(dir), false);
+  assert.equal(await fs.access(path.join(dir, ".nexus")).then(() => true, () => false), false);
+});
+
+test("global (roots) connection from a subfolder of a registered project binds to that project", async (t) => {
+  const url = await boot(t);
+  const project = await workspace(t);
+  const sub = path.join(project, "packages", "app");
+  await fs.mkdir(sub, { recursive: true });
+  const client = await connect(t, url, { roots: [sub] });
+  const res = await call(client);
+  assert.doesNotMatch(JSON.stringify(res), /not inside a Nexus project/);
+  assert.equal(await auditExists(await fs.realpath(project)), true);
+  assert.equal(await auditExists(sub), false);
+});
+
 test("http: no explicit workspace binds the single root at the first tool call", async (t) => {
   const url = await boot(t);
   const dir = await workspace(t);
   const client = await connect(t, url, { roots: [dir] });
   const res = await call(client);
-  assert.equal(res.isError, true); // no project.json → unresolved, but bound to the right folder
+  assert.doesNotMatch(JSON.stringify(res), /not inside a Nexus project/);
   assert.equal(await auditExists(dir), true);
 });
 
